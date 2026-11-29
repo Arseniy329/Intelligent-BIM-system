@@ -3,7 +3,7 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, dev]
 
 permissions:
   contents: read
@@ -67,6 +67,34 @@ jobs:
 
       - name: Test
         run: SUPABASE_URL="https://mock.supabase.co" SUPABASE_SERVICE_ROLE_KEY="mock-key" python -m unittest discover -s apps/api/tests
+
+  e2e:
+    name: Playwright end-to-end
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install Playwright and Chromium
+        run: |
+          npm install --no-save @playwright/test
+          npx playwright install --with-deps chromium
+
+      - name: Run main user flow
+        env:
+          E2E_USER_EMAIL: ${{ secrets.E2E_USER_EMAIL }}
+          E2E_USER_PASSWORD: ${{ secrets.E2E_USER_PASSWORD }}
+          E2E_APP_URL: ${{ secrets.E2E_APP_URL }}
+        run: npx playwright test --config=e2e/playwright.config.ts
 
   migrations:
     name: Supabase Migrations
