@@ -14,7 +14,7 @@ test("main user flow: login, upload DXF, rooms, placement, plan, export DXF", as
 
   await page.goto(appUrl!);
   await page.getByLabel("Електронна пошта").fill(email!);
-  await page.getByLabel("Пароль").fill(password!);
+  await page.locator("#login-password").fill(password!);
   await page.getByRole("button", { name: "Увійти" }).click();
   await expect(page).toHaveURL(/\/upload(?:\?|$)/, { timeout: 60_000 });
 
@@ -27,8 +27,11 @@ test("main user flow: login, upload DXF, rooms, placement, plan, export DXF", as
   await expect(page).toHaveURL(/\/drawings\/[^/]+$/, { timeout: 90_000 });
 
   const processButton = page.getByRole("button", { name: /^Обробити$/ });
-  if (await processButton.isVisible().catch(() => false)) {
+  try {
+    await processButton.waitFor({ state: "visible", timeout: 10_000 });
     await processButton.click();
+  } catch {
+
   }
 
   await expect(page.getByText(/Приміщень:/)).toBeVisible({ timeout: 120_000 });
