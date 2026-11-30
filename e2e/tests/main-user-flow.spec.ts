@@ -14,7 +14,7 @@ test("main user flow: login, upload DXF, rooms, placement, plan, export DXF", as
 
   await page.goto(appUrl!);
   await page.getByLabel("Електронна пошта").fill(email!);
-  await page.getByLabel("Пароль").fill(password!);
+  await page.locator("#login-password").fill(password!);
   await page.getByRole("button", { name: "Увійти" }).click();
   await expect(page).toHaveURL(/\/upload(?:\?|$)/, { timeout: 60_000 });
 
