@@ -1287,6 +1287,135 @@ class TestDrawingsProcessEndpoint(unittest.TestCase):
         self.assertEqual(intermediate["devices"], [])
         self.assertIsNone(intermediate["downloadUrl"])
 
+    def test_place_devices_r12_dxf_succeeds(self) -> None:
+        """POST /place succeeds on an R12 (AC1009) DXF and exports placed symbols."""
+        drawing_id = str(uuid4())
+        room_id = str(uuid4())
+
+        r12_doc = ezdxf.new("R12")
+        r12_doc.layers.add("WALLS", color=7)
+        r12_doc.modelspace().add_polyline2d(
+            [(0.0, 0.0), (5000.0, 0.0), (5000.0, 5000.0), (0.0, 5000.0)],
+            close=True,
+            dxfattribs={"layer": "WALLS"},
+        )
+        r12_buf = io.StringIO()
+        r12_doc.write(r12_buf)
+        r12_bytes = r12_buf.getvalue().encode("utf-8")
+
+        drawings_table = FakeTable(
+            [
+                {
+                    "id": drawing_id,
+                    "owner_id": self.user_id,
+                    "original_file_name": "01_height_drop_and_exits_r12.dxf",
+                    "storage_path": f"{self.user_id}/{drawing_id}/source.dxf",
+                    "units": "mm",
+                    "unit_scale_m": 0.001,
+                    "status": "processing",
+                    "created_at": "2026-10-31T12:00:00Z",
+                }
+            ]
+        )
+        rooms_table = FakeTable(
+            [
+                {
+                    "id": room_id,
+                    "drawing_id": drawing_id,
+                    "name": "Hall",
+                    "type": None,
+                    "height": 3.0,
+                    "area": 25.0,
+                    "polygon": [
+                        {"x": 0.0, "y": 0.0},
+                        {"x": 5000.0, "y": 0.0},
+                        {"x": 5000.0, "y": 5000.0},
+                        {"x": 0.0, "y": 5000.0},
+                    ],
+                }
+            ]
+        )
+        rules_table = FakeTable(
+            [
+                {
+                    "id": str(uuid4()),
+                    "rule_id": "SMOKE_GRID_R12",
+                    "name": "Smoke grid",
+                    "device_type": "smoke_detector",
+                    "value_kind": "max_grid_spacing_m",
+                    "value": 3.0,
+                    "min_height_m": None,
+                    "max_height_m": None,
+                    "room_types": [],
+                    "conditions": {},
+                    "verification_status": "verified",
+                },
+                {
+                    "id": str(uuid4()),
+                    "rule_id": "SOUNDER_GRID_R12",
+                    "name": "Sounder grid",
+                    "device_type": "sounder",
+                    "value_kind": "max_grid_spacing_m",
+                    "value": 5.0,
+                    "min_height_m": None,
+                    "max_height_m": None,
+                    "room_types": [],
+                    "conditions": {},
+                    "verification_status": "verified",
+                },
+            ]
+        )
+        devices_table = FakeTable([])
+        fake_client = fake_supabase(
+            {
+                "drawings": drawings_table,
+                "rooms": rooms_table,
+                "rules": rules_table,
+                "devices": devices_table,
+                "exits": FakeTable([]),
+                "passages": FakeTable([]),
+                "room_zones": FakeTable([]),
+                "findings": FakeTable([]),
+            }
+        )
+
+        uploaded_files: dict[str, bytes] = {}
+
+        def mock_upload(path: str, file: str | bytes, file_options: dict) -> dict:
+            uploaded_files[path] = (
+                Path(file).read_bytes() if isinstance(file, str) else file
+            )
+            return {"Key": path}
+
+        mock_bucket = MagicMock()
+        mock_bucket.download.return_value = r12_bytes
+        mock_bucket.upload.side_effect = mock_upload
+        fake_client.storage.from_.return_value = mock_bucket
+        app.dependency_overrides[get_supabase_client] = lambda: fake_client
+
+        response = self.client.post(f"/api/v1/drawings/{drawing_id}/place")
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()
+        self.assertEqual(body["status"], "processed")
+
+        result_key = f"{self.user_id}/{drawing_id}/result.dxf"
+        self.assertIn(result_key, uploaded_files)
+
+        exported = ezdxf.read(
+            io.StringIO(uploaded_files[result_key].decode("utf-8"), newline=None)
+        )
+        self.assertEqual(exported.dxfversion, "AC1009")
+        inserts = [e for e in exported.modelspace() if e.dxftype() == "INSERT"]
+        self.assertGreater(len(inserts), 0)
+        self.assertIn("FIRE_DET_SMOKE", exported.blocks)
+        self.assertIn("FIRE_SOUNDER", exported.blocks)
+        sounder_outlines = [
+            e for e in exported.blocks.get("FIRE_SOUNDER") if e.dxftype() == "POLYLINE"
+        ]
+        self.assertEqual(len(sounder_outlines), 1)
+        self.assertTrue(sounder_outlines[0].is_closed)
+        self.assertTrue(any(e.dxf.name == "FIRE_SOUNDER" for e in inserts))
+
 
 def _points(*coords: tuple[float, float]) -> list[SimpleNamespace]:
     return [SimpleNamespace(x=x, y=y) for x, y in coords]

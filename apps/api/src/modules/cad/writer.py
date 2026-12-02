@@ -1,9 +1,13 @@
+from collections.abc import Iterable
 from pathlib import Path
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 import ezdxf
 from ezdxf.document import Drawing
+from ezdxf.entities import LWPolyline, Polyline
 from ezdxf.enums import TextEntityAlignment
+from ezdxf.layouts import BaseLayout
+from ezdxf.math import UVec
 
 LAYER_NAME = "SYS_FIRE_SENSORS"
 # BIM-75: ручні сповіщувачі лежать на власному шарі, окремо від автоматичних.
@@ -60,6 +64,45 @@ def device_layer(device_type: str) -> str:
     return DEVICE_LAYERS.get(device_type, LAYER_NAME)
 
 
+def add_compatible_polyline(
+    msp: BaseLayout,
+    points: Iterable[UVec],
+    *,
+    close: bool = False,
+    dxfattribs: dict[str, Any] | None = None,
+) -> LWPolyline | Polyline:
+    """Add a 2D polyline compatible with the target document's DXF version.
+
+    Uses ``LWPOLYLINE`` on DXF R2000+ (``AC1015`` and newer) and falls back to
+    2D ``POLYLINE`` on older versions such as DXF R12 (``AC1009``), translating
+    ``const_width`` and stripping ``LWPOLYLINE``-only attributes.
+    """
+    doc = getattr(msp, "doc", None)
+    dxfversion = getattr(doc, "dxfversion", None) or "AC1015"
+    if dxfversion >= "AC1015":
+        return msp.add_lwpolyline(points, close=close, dxfattribs=dxfattribs)
+
+    clean_attribs: dict[str, Any] | None = None
+    if dxfattribs:
+        clean_attribs = dict(dxfattribs)
+        if "const_width" in clean_attribs:
+            const_width = clean_attribs.pop("const_width")
+            if const_width is not None:
+                clean_attribs.setdefault("default_start_width", const_width)
+                clean_attribs.setdefault("default_end_width", const_width)
+        if "elevation" in clean_attribs and isinstance(
+            clean_attribs["elevation"], (int, float)
+        ):
+            clean_attribs["elevation"] = (0.0, 0.0, float(clean_attribs["elevation"]))
+        clean_attribs = {
+            key: value
+            for key, value in clean_attribs.items()
+            if Polyline.DXFATTRIBS.get(key) is not None
+        }
+
+    return msp.add_polyline2d(points, close=close, dxfattribs=clean_attribs)
+
+
 def _ensure_block(doc: Drawing, device_type: str) -> str:
     symbol = DEVICE_SYMBOLS.get(device_type, DEVICE_SYMBOLS[DEFAULT_DEVICE_TYPE])
     if symbol.block_name in doc.blocks:
@@ -72,7 +115,9 @@ def _ensure_block(doc: Drawing, device_type: str) -> str:
             center=(0.0, 0.0), radius=SYMBOL_HALF_SIZE, dxfattribs={"layer": layer}
         )
     else:
-        block.add_lwpolyline(symbol.outline, close=True, dxfattribs={"layer": layer})
+        add_compatible_polyline(
+            block, symbol.outline, close=True, dxfattribs={"layer": layer}
+        )
     block.add_text(
         symbol.label,
         dxfattribs={"height": TEXT_HEIGHT, "layer": layer},
