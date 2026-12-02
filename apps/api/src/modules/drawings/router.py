@@ -932,10 +932,10 @@ async def get_drawing_detail(
                     if height_val is None or height_val <= 0:
                         rule_status = "insufficient_data"
                         rule_reason = "Не введено висоту"
-                    elif (
-                        not r.get("type")
-                        or str(r.get("type")).strip() in {"", "unknown"}
-                    ):
+                    elif not r.get("type") or str(r.get("type")).strip() in {
+                        "",
+                        "unknown",
+                    }:
                         rule_status = "insufficient_data"
                         rule_reason = "Не обрано тип приміщення"
                     else:
@@ -971,9 +971,7 @@ async def get_drawing_detail(
                             rule_reason = None
 
                 rooms.append(
-                    room_from_row(
-                        r, rule_status=rule_status, rule_reason=rule_reason
-                    )
+                    room_from_row(r, rule_status=rule_status, rule_reason=rule_reason)
                 )
         if status_raw == "processed" and isinstance(devices_res.data, list):
             for d in devices_res.data:
