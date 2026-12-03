@@ -266,6 +266,12 @@ function DrawingDetailContent({
   ])];
   const units = isDrawingResult(data) ? data.drawing.resolvedUnits : data.units;
   const reprocessing = !!result?.rooms.length || metadata.status === "processed";
+  const processDisabled = state.busy || editor.blocked || state.detail.isFetching;
+  const requestProcessing = () => {
+    if (processDisabled) return;
+    if (reprocessing) setConfirmReprocess(true);
+    else state.start();
+  };
   const mappedRooms =
     result?.rooms?.map((r, i) => mapContractRoomToRoom(r, i)) ?? [];
   const roomBlockingReasons = getRoomBlockingReasons(mappedRooms, false, new Set(features.data?.zones.map(zone => zone.roomId)));
@@ -329,10 +335,7 @@ function DrawingDetailContent({
         <details className={workspaceStyles.operations}><summary aria-label="Дії з кресленням">⋯</summary><div className="flex flex-wrap gap-2">
           <p role="status">Статус: {state.process.isPending ? "Пошук приміщень…" : state.place.isPending ? "Розміщення приладів…" : metadata.status === "processing" && result ? "Обробку приміщень завершено" : labels[metadata.status]}</p>
           <p className="text-sm text-[var(--bim-color-text-secondary)]">Одиниці: {!units || units === "from_file" ? "очікується визначення з файла" : units === "mm" ? "міліметри" : "метри"}</p>
-          <button className={primaryButton} onClick={() => {
-            if (state.busy || editor.blocked || state.detail.isFetching) return;
-            if (reprocessing) setConfirmReprocess(true); else state.start();
-          }} disabled={state.busy || editor.blocked || state.detail.isFetching || metadata.status === "pending"}>
+          <button className={primaryButton} onClick={requestProcessing} disabled={processDisabled || metadata.status === "pending"}>
             {state.process.isPending ? "Пошук приміщень…" : state.busy ? "Обробка…" : reprocessing ? "Обробити повторно" : "Обробити"}
           </button>
           {api.placeDrawing && (
@@ -395,11 +398,8 @@ function DrawingDetailContent({
             <button
               type="button"
               className={primaryButton}
-              disabled={state.busy || editor.blocked || state.detail.isFetching}
-              onClick={() => {
-                if (state.busy || editor.blocked || state.detail.isFetching) return;
-                state.start();
-              }}
+              disabled={processDisabled}
+              onClick={requestProcessing}
             >
               {state.process.isPending || state.busy ? "Повторна обробка…" : "Повторити обробку"}
             </button>

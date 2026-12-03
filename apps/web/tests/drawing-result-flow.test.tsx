@@ -221,3 +221,41 @@ it("DR-05: shows explicit «Повторити обробку» and «Замін
   await screen.findByText("Приміщень: 1 · Сповіщувачів: 0");
   expect(screen.queryByRole("button", { name: "Повторити обробку" })).not.toBeInTheDocument();
 });
+
+it("DR-05 regression: requires reprocessing confirmation when failed drawing has saved rooms", async () => {
+  current = {
+    ...rooms,
+    drawing: {
+      ...rooms.drawing,
+      status: "error",
+      errorMessage: "CADParsingError",
+    },
+  };
+  mount();
+
+  const retryButton = await screen.findByRole("button", { name: "Повторити обробку" });
+  expect(screen.getByText("Приміщень: 1 · Сповіщувачів: 0")).toBeInTheDocument();
+
+  // Clicking «Повторити обробку» must open the confirmation dialog without sending POST /process
+  fireEvent.click(retryButton);
+  expect(screen.getByRole("group", { name: "Повторна обробка" })).toBeInTheDocument();
+  expect(screen.getByText(/Повторна обробка перезапише приміщення/)).toBeInTheDocument();
+  expect(calls.filter((c) => c.startsWith("POST"))).toHaveLength(0);
+
+  // Cancelling must send zero POST /process requests
+  fireEvent.click(screen.getByRole("button", { name: "Скасувати" }));
+  expect(screen.queryByRole("group", { name: "Повторна обробка" })).not.toBeInTheDocument();
+  expect(calls.filter((c) => c.startsWith("POST"))).toHaveLength(0);
+
+  // Re-open and confirm -> sends exactly one POST /process request
+  fireEvent.click(screen.getByRole("button", { name: "Повторити обробку" }));
+  current = rooms;
+  fireEvent.click(screen.getByRole("button", { name: "Підтвердити повторну обробку" }));
+
+  await waitFor(() =>
+    expect(calls.filter((c) => c === `POST /api/v1/drawings/${id}/process`)).toHaveLength(1),
+  );
+  await waitFor(() =>
+    expect(screen.queryByRole("button", { name: "Повторити обробку" })).not.toBeInTheDocument(),
+  );
+});

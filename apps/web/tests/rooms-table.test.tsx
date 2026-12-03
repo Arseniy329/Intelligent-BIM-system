@@ -464,5 +464,30 @@ describe("DrawingDetail - 4 Top-level Tabs Integration", () => {
     expect(screen.getAllByText("Немає даних").length).toBeGreaterThanOrEqual(2);
     expect(screen.queryByText("Приміщень не знайдено.")).not.toBeInTheDocument();
     expect(screen.queryByText(/0 приміщень/)).not.toBeInTheDocument();
+
+    cleanup();
+
+    // When hasError is true AND saved rooms exist, rooms remain visible instead of an empty error state
+    const savedRoom: Room = {
+      id: "saved-1",
+      number: "101",
+      name: "Кабінет директора",
+      roomType: "office",
+      height: 3.0,
+      area: 24.5,
+      source: "auto",
+      isConfirmed: true,
+    };
+    renderWithClient(
+      <RoomsTable
+        rooms={[savedRoom]}
+        roomTypes={DEFAULT_ROOM_TYPES}
+        hasError
+        errorMessage="Помилка повторної обробки"
+      />
+    );
+    expect(screen.getByText("101 · Кабінет директора")).toBeInTheDocument();
+    expect(screen.getByText("1 приміщення · 0 не підтверджено · 0 з неповними даними")).toBeInTheDocument();
+    expect(screen.queryByText("Не вдалося отримати приміщення")).not.toBeInTheDocument();
   });
 });
