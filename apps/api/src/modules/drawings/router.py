@@ -55,6 +55,7 @@ from src.modules.placement.service import (
     RuleRecord,
     build_placement_targets,
     describe_outcome,
+    place_detector_targets,
     place_targets,
     select_rule_for_room,
     summarize_outcomes,
@@ -619,10 +620,11 @@ async def place_drawing_devices(
         placement_targets = build_placement_targets(
             [room for room in rooms_data if isinstance(room, dict)], zone_rows
         )
-        outcomes = place_targets(
+        # BIM-221: тип детектора (димовий / тепловий) обирається за типом
+        # приміщення; приміщення без визначеного типу — «недостатньо даних».
+        outcomes = place_detector_targets(
             placement_targets,
             rule_rows,
-            device_type="smoke_detector",
             unit_scale_m=unit_scale_m,
         )
 
@@ -632,7 +634,9 @@ async def place_drawing_devices(
                 "drawing_id": drawing_id,
                 "room_id": outcome.target.room_id,
                 "rule_id": str(placed.rule_id),
-                "type": "smoke_detector",
+                # BIM-221: тип приладу — із правила, обраного за типом приміщення
+                # (кухня → тепловий, решта → димовий). Обидва на шарі детекторів.
+                "type": outcome.rule.device_type if outcome.rule else "smoke_detector",
                 "layer": "SYS_FIRE_SENSORS",
                 "x": float(placed.x),
                 "y": float(placed.y),

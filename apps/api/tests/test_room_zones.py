@@ -16,6 +16,7 @@ if str(API_DIR) not in sys.path:
 from src.core.auth import CurrentUser, get_current_user
 from src.infrastructure.supabase import get_supabase_client
 from src.main import app
+from src.modules.placement.service import REASON_ROOM_TYPE_UNKNOWN
 from tests.fakes import FakeTable, fake_supabase
 
 
@@ -722,6 +723,116 @@ class TestSounderPlacementInPlace(RoomZonesTestCase):
         # «Сітку побудовано» — так; «правило підтверджено» — ні: крок попередній.
         self.assertTrue(sounders["needs_review"])
         self.assertEqual(self.reload()["placementReport"]["sounders"], sounders)
+
+
+def kitchen_heat_rule() -> dict[str, Any]:
+    """Правило теплового детектора для кухні (міграція 018), needs_review."""
+    return {
+        "id": str(uuid4()),
+        "rule_id": "KITCHEN_HEAT_GRID_H_3_5",
+        "name": "KITCHEN_HEAT_GRID_H_3_5",
+        "device_type": "heat_detector",
+        "value_kind": "max_grid_spacing_m",
+        "room_types": ["kitchen"],
+        "min_height_m": None,
+        "max_height_m": 3.5,
+        "value": 5.0,
+        "conditions": {"max_protected_area_m2": 25},
+        "verification_status": "needs_review",
+    }
+
+
+class TestRoomTypeDetectorInPlace(RoomZonesTestCase):
+    """BIM-221: /place обирає тип детектора за типом приміщення.
+
+    Кухня → тепловий (rule_id кухонного правила); невідомий тип → «недостатньо
+    даних» без приладів; відомий тип → димовий за загальним правилом.
+    """
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.room_row["height"] = 3.0
+        self.kitchen = kitchen_heat_rule()
+        self.rules_table.rows.append(self.kitchen)
+
+    def place(self) -> Any:
+        with patch(
+            "src.modules.drawings.router.generate_and_upload_result_dxf",
+            return_value="result.dxf",
+        ):
+            return self.client.post(f"/api/v1/drawings/{self.drawing_id}/place")
+
+    def detectors(self) -> list[dict[str, Any]]:
+        return [
+            r
+            for r in self.devices_table.inserts
+            if r["type"] in ("smoke_detector", "heat_detector")
+        ]
+
+    def test_kitchen_gets_heat_detectors_with_the_kitchen_rule(self) -> None:
+        self.room_row["type"] = "kitchen"
+
+        self.place()
+
+        detectors = self.detectors()
+        self.assertGreater(len(detectors), 0)
+        # Тип приладу — тепловий; на картці — правило кухні (критерії №2, №4).
+        self.assertTrue(all(r["type"] == "heat_detector" for r in detectors))
+        # rule_id приладу — id кухонного правила: на картці видно, за правилом
+        # якого типу приміщення розміщено (критерій приймання №4).
+        self.assertTrue(all(r["rule_id"] == self.kitchen["id"] for r in detectors))
+        self.assertTrue(all(r["layer"] == "SYS_FIRE_SENSORS" for r in detectors))
+
+    def test_office_gets_smoke_detectors(self) -> None:
+        self.room_row["type"] = "office"
+
+        self.place()
+
+        detectors = self.detectors()
+        self.assertGreater(len(detectors), 0)
+        self.assertTrue(all(r["type"] == "smoke_detector" for r in detectors))
+
+    def test_unknown_room_type_places_no_detectors_and_reports_why(self) -> None:
+        self.room_row["type"] = "unknown"
+
+        body = self.place().json()
+
+        # Критерій приймання №3: без приладів, статус/причина видимі.
+        self.assertEqual(self.detectors(), [])
+        self.assertEqual(body["placement_status"], "insufficient_data")
+        self.assertTrue(
+            any(item["reason"] == REASON_ROOM_TYPE_UNKNOWN for item in body["skipped"])
+        )
+        # Причина лишається після перезавантаження.
+        report = self.client.get(f"/api/v1/drawings/{self.drawing_id}").json()[
+            "placementReport"
+        ]
+        self.assertTrue(
+            any(
+                item["reason"] == REASON_ROOM_TYPE_UNKNOWN for item in report["skipped"]
+            )
+        )
+
+    def test_same_size_rooms_of_different_types_differ(self) -> None:
+        # Критерій приймання №1: однакові площа/висота, різний тип → різне правило.
+        self.room_row["type"] = "office"
+        self.rooms_table.rows.append(
+            {
+                "id": str(uuid4()),
+                "drawing_id": self.drawing_id,
+                "name": "Кухня",
+                "type": "kitchen",
+                "height": 3.0,
+                "area": self.room_row.get("area", 80.0),
+                "polygon": self.room_row["polygon"],
+                "source": "auto",
+            }
+        )
+
+        self.place()
+
+        types = {r["type"] for r in self.detectors()}
+        self.assertEqual(types, {"smoke_detector", "heat_detector"})
 
 
 if __name__ == "__main__":
