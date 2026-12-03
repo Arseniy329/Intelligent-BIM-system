@@ -55,6 +55,7 @@ from src.modules.placement.service import (
     RuleRecord,
     build_placement_targets,
     describe_outcome,
+    detector_device_type_for_room,
     place_detector_targets,
     place_targets,
     select_rule_for_room,
@@ -943,9 +944,16 @@ async def get_drawing_detail(
                         rule_status = "insufficient_data"
                         rule_reason = "Не обрано тип приміщення"
                     else:
+                        # BIM-221: тип приладу — за типом приміщення (кухня →
+                        # тепловий, решта → димовий), тією самою функцією, що й
+                        # POST /place, щоб статус на картці до розміщення збігався
+                        # з результатом. Ранкер select_rule_for_room — спільний.
+                        device_type = detector_device_type_for_room(
+                            rules_rows, r.get("type")
+                        )
                         matched = select_rule_for_room(
                             rules_rows,
-                            device_type="smoke_detector",
+                            device_type=device_type,
                             room_type=r.get("type"),
                             room_height_m=height_val,
                         )

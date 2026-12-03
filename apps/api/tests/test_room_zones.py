@@ -835,5 +835,88 @@ class TestRoomTypeDetectorInPlace(RoomZonesTestCase):
         self.assertEqual(types, {"smoke_detector", "heat_detector"})
 
 
+def kitchen_heat_rule_mid() -> dict[str, Any]:
+    """Кухонне теплове правило для висоти 3,5–6,0 м (міграція 019), needs_review."""
+    return {
+        "id": str(uuid4()),
+        "rule_id": "KITCHEN_HEAT_GRID_H_3_5_6",
+        "name": "KITCHEN_HEAT_GRID_H_3_5_6",
+        "device_type": "heat_detector",
+        "value_kind": "max_grid_spacing_m",
+        "room_types": ["kitchen"],
+        "min_height_m": 3.5,
+        "max_height_m": 6.0,
+        "value": 4.5,
+        "conditions": {"max_protected_area_m2": 20},
+        "verification_status": "needs_review",
+    }
+
+
+class TestDetectorStatusMatchesPlace(RoomZonesTestCase):
+    """BIM-221: статус картки ДО розміщення збігається з результатом /place.
+
+    На висоті 4,5 м у каталозі немає димового правила (розрив 3,5–6,0 м між
+    загальними правилами), але для кухні є теплове. GET креслення має показати
+    needs_review (правило знайдено за тим самим вибором типу, що й /place), а не
+    «немає правила»: інакше картка суперечила б тому, що /place потім розмістить.
+    """
+
+    def setUp(self) -> None:
+        super().setUp()
+        # Висота в розриві димових правил (3,5–6,0 м): жодне ЗАГАЛЬНЕ (димове)
+        # правило не підходить, тож тільки вибір теплового за типом рятує кухню.
+        self.room_row["height"] = 4.5
+        self.room_row["type"] = "kitchen"
+        self.kitchen = kitchen_heat_rule_mid()
+        self.rules_table.rows.append(self.kitchen)
+
+    def place(self) -> Any:
+        with patch(
+            "src.modules.drawings.router.generate_and_upload_result_dxf",
+            return_value="result.dxf",
+        ):
+            return self.client.post(f"/api/v1/drawings/{self.drawing_id}/place")
+
+    def room_card(self) -> dict[str, Any]:
+        body = self.client.get(f"/api/v1/drawings/{self.drawing_id}").json()
+        return next(r for r in body["rooms"] if r["id"] == self.room_id)
+
+    def detectors(self) -> list[dict[str, Any]]:
+        return [
+            r
+            for r in self.devices_table.inserts
+            if r["type"] in ("smoke_detector", "heat_detector")
+        ]
+
+    def test_get_before_place_sees_heat_rule_not_no_rule(self) -> None:
+        # ДО /place: картка бачить кухонне теплове правило (needs_review), а не
+        # «немає правила». Зі старим жорстким smoke_detector тут був би
+        # insufficient_data — саме цю розбіжність прибрано.
+        card_before = self.room_card()
+        self.assertEqual(card_before.get("ruleStatus"), "needs_review")
+        self.assertIsNone(card_before.get("ruleReason"))
+
+        # /place застосовує саме це правило: теплові прилади з id кухонного правила.
+        self.place()
+        detectors = self.detectors()
+        self.assertGreater(len(detectors), 0)
+        self.assertTrue(all(r["type"] == "heat_detector" for r in detectors))
+        self.assertTrue(all(r["rule_id"] == self.kitchen["id"] for r in detectors))
+
+        # ПІСЛЯ /place картка лишається узгодженою: правило needs_review, не
+        # підвищене до verified.
+        self.assertEqual(self.room_card().get("ruleStatus"), "needs_review")
+
+    def test_unknown_type_stays_skipped_before_and_after_place(self) -> None:
+        self.room_row["type"] = "unknown"
+
+        # ДО /place невідомий тип — недостатньо даних, без приладів.
+        self.assertEqual(self.room_card().get("ruleStatus"), "insufficient_data")
+
+        body = self.place().json()
+        self.assertEqual(body["placement_status"], "insufficient_data")
+        self.assertEqual(self.detectors(), [])
+
+
 if __name__ == "__main__":
     unittest.main()

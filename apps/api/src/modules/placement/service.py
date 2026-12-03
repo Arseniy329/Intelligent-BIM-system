@@ -677,6 +677,40 @@ def detector_device_type_for_room(
     return "smoke_detector"
 
 
+def resolve_detector_rule_for_room(
+    rules: Sequence[Mapping[str, object]],
+    *,
+    room_type: str | None,
+    height_m: float | None,
+    value_kind: str = "max_grid_spacing_m",
+) -> RuleDecision:
+    """Спільний для GET креслення і POST /place вибір ТИПУ детектора + правила
+    за типом приміщення й висотою (BIM-221).
+
+    Єдине джерело правди, щоб статус на картці ДО розміщення й результат /place
+    не розходились: напр. у кухні, де підходить теплове правило, а димове для
+    цієї висоти — ні, обидва шляхи обирають однакові тип приладу й правило.
+
+    * тип приміщення не задано (порожній / «unknown») → правила немає, причина
+      ``REASON_ROOM_TYPE_UNKNOWN`` (критерій приймання №3);
+    * інакше тип приладу — за ``detector_device_type_for_room`` (кухня → тепловий,
+      решта → димовий), а правило — ``resolve_rule_for_height`` для цього типу.
+
+    Статус правила (verified / needs_review) НЕ підвищується: повертається саме
+    те правило, що в каталозі.
+    """
+    if _room_type_is_unset(room_type):
+        return RuleDecision(None, REASON_ROOM_TYPE_UNKNOWN)
+    device_type = detector_device_type_for_room(rules, room_type)
+    return resolve_rule_for_height(
+        rules,
+        device_type=device_type,
+        room_type=room_type,
+        height_m=height_m,
+        value_kind=value_kind,
+    )
+
+
 def place_detector_targets(
     targets: Sequence[PlacementTarget],
     rules: Sequence[Mapping[str, object]],
@@ -693,6 +727,9 @@ def place_detector_targets(
       (``detector_device_type_for_room``), а вже потім для цього типу приладу
       обирається правило за висотою. Тип розміщеного приладу — у
       ``outcome.rule.device_type``.
+
+    Вибір типу й правила — через спільний ``resolve_detector_rule_for_room``, щоб
+    збігатися з карткою статусу в GET креслення.
     """
     outcomes: list[PlacementOutcome] = []
     for target in targets:
@@ -708,16 +745,8 @@ def place_detector_targets(
             )
             continue
 
-        if _room_type_is_unset(target.room_type):
-            outcomes.append(
-                PlacementOutcome(target, INSUFFICIENT_DATA, REASON_ROOM_TYPE_UNKNOWN)
-            )
-            continue
-
-        device_type = detector_device_type_for_room(rules, target.room_type)
-        decision = resolve_rule_for_height(
+        decision = resolve_detector_rule_for_room(
             rules,
-            device_type=device_type,
             room_type=target.room_type,
             height_m=target.height_m,
         )
