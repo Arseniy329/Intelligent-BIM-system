@@ -47,7 +47,18 @@ export const REPORT_SEVERITY_LABELS: Record<string, string> = {
 
 export type ReportFindingStatus = "verified" | "needs_verification" | "unknown";
 
-export type ReportAuditStatus = "pending" | "unavailable" | "demo" | "completed";
+export type ReportAuditStatus =
+  | "pending"
+  | "unavailable"
+  | "demo"
+  | "failed"
+  | "completed";
+
+export function isDrawingProcessingFailed(
+  status: string | null | undefined,
+): boolean {
+  return status === "failed" || status === "error";
+}
 
 export interface ReportDeviceCounts {
   smoke_detector: number;
@@ -179,6 +190,7 @@ export function resolveFindingsAuditState(params: {
   drawingStatus: string;
   isDemo?: boolean;
   demo?: boolean;
+  processingFailed?: boolean;
   suspended?: boolean;
   isPending: boolean;
   isFetching: boolean;
@@ -186,6 +198,15 @@ export function resolveFindingsAuditState(params: {
   isSuccess: boolean;
   errorMessage?: string | null;
 }): { auditStatus: ReportAuditStatus; auditError: string | null } {
+  if (
+    params.processingFailed ||
+    isDrawingProcessingFailed(params.drawingStatus)
+  ) {
+    return {
+      auditStatus: "failed",
+      auditError: params.errorMessage?.trim() || null,
+    };
+  }
   if (params.isDemo || params.demo) {
     return {
       auditStatus: "demo",
@@ -399,13 +420,17 @@ export function buildEngineeringReportData({
 }: BuildReportInput): EngineeringReportData {
   const effectiveAuditStatus: ReportAuditStatus =
     auditStatus ??
-    (isDemoDrawing(drawing)
-      ? "demo"
-      : String(drawing.status) === "processed"
-        ? "completed"
-        : "pending");
+    (isDrawingProcessingFailed(String(drawing.status))
+      ? "failed"
+      : isDemoDrawing(drawing)
+        ? "demo"
+        : String(drawing.status) === "processed"
+          ? "completed"
+          : "pending");
   const effectiveAuditError =
-    effectiveAuditStatus === "unavailable" ? auditError?.trim() || null : null;
+    effectiveAuditStatus === "unavailable" || effectiveAuditStatus === "failed"
+      ? auditError?.trim() || null
+      : null;
   const effectiveFindings =
     effectiveAuditStatus === "completed" ? findings : [];
   const roomNamesById = new Map<string, string>();
@@ -584,6 +609,98 @@ export function formatMetricNumber(value: number, maxFractionDigits = 2): string
   });
 }
 
+export interface ReportSummaryCard {
+  id: "rooms" | "devices" | "findings" | "needs_verification";
+  label: string;
+  value: string;
+  sub: string;
+}
+
+/**
+ * Builds the 4 report summary cards consistently for both React UI and standalone HTML.
+ * Never shows `0` or «Очікується» for metrics whose data is unavailable due to failure.
+ */
+export function buildReportSummaryCards(
+  data: EngineeringReportData,
+  options?: { findingsLoading?: boolean; findingsError?: boolean },
+): ReportSummaryCard[] {
+  const isFailed = data.auditStatus === "failed";
+  const isUnavailable =
+    data.auditStatus === "unavailable" || Boolean(options?.findingsError);
+  const isDemo = data.auditStatus === "demo";
+  const isPending =
+    !isFailed &&
+    !isUnavailable &&
+    !isDemo &&
+    (data.auditStatus === "pending" || Boolean(options?.findingsLoading));
+
+  const roomsUnavailable = isFailed && data.rooms.length === 0;
+  const devicesUnavailable = isFailed && data.summary.deviceCount === 0;
+
+  return [
+    {
+      id: "rooms",
+      label: "Приміщення",
+      value: roomsUnavailable ? "Немає даних" : String(data.summary.roomCount),
+      sub: roomsUnavailable
+        ? "Дані приміщень недоступні"
+        : `Загальна площа: ${formatMetricNumber(data.totalAreaM2)} м²`,
+    },
+    {
+      id: "devices",
+      label: "Розміщені прилади",
+      value: devicesUnavailable ? "Немає даних" : String(data.summary.deviceCount),
+      sub: devicesUnavailable
+        ? "Дані приладів недоступні"
+        : `Димових: ${data.totalDevices.smoke_detector} · Теплових: ${data.totalDevices.heat_detector} · Оповіщ.: ${data.totalDevices.sounder} · Ручних: ${data.totalDevices.manual_call_point}`,
+    },
+    {
+      id: "findings",
+      label: "Виявлені порушення",
+      value: isFailed
+        ? "Немає даних"
+        : isUnavailable
+          ? "Недоступно"
+          : isDemo
+            ? "Деморежим"
+            : isPending
+              ? "Очікується"
+              : String(data.summary.findingCount),
+      sub: isFailed
+        ? "Аудит не виконано — неповний звіт"
+        : isUnavailable
+          ? "Аудит не виконано — звіт неповний"
+          : isDemo
+            ? "Аудит не проводився"
+            : isPending
+              ? "Очікується завершення аудиту"
+              : `Критичних: ${data.summary.criticalCount} · Попереджень: ${data.summary.warningCount} · Конфліктів: ${data.summary.conflictCount}`,
+    },
+    {
+      id: "needs_verification",
+      label: "Правила до перевірки",
+      value: isFailed
+        ? "Немає даних"
+        : isUnavailable
+          ? "Немає даних"
+          : isDemo
+            ? "Деморежим"
+            : isPending
+              ? "Очікується"
+              : String(data.summary.needsVerificationCount),
+      sub: isFailed
+        ? "Перевірку норм не виконано"
+        : isUnavailable
+          ? "Аудит не виконано"
+          : isDemo
+            ? "Аудит не проводився"
+            : isPending
+              ? "Очікується завершення аудиту"
+              : "Пункти зі статусом «Треба перевірити»",
+    },
+  ];
+}
+
 export function buildReportFileName(originalFileName: string): string {
   const safeBase = originalFileName
     .replace(/[\\/]/g, "_")
@@ -647,62 +764,68 @@ export function generateReportHtml(data: EngineeringReportData): string {
         </tr>`
       : "";
 
+  const summaryCards = buildReportSummaryCards(data);
+
   const auditBannerHtml =
-    data.auditStatus === "unavailable"
+    data.auditStatus === "failed"
       ? `<div class="audit-banner audit-banner-unavailable" role="alert">
+      <strong>Неповний звіт: аудит не виконано</strong>
+      <p>Обробка креслення завершилася з помилкою — дані про приміщення, прилади та порушення недоступні.</p>
+      ${data.auditError ? `<p class="audit-banner-detail">${escapeHtml(data.auditError)}</p>` : ""}
+    </div>`
+      : data.auditStatus === "unavailable"
+        ? `<div class="audit-banner audit-banner-unavailable" role="alert">
       <strong>Неповний звіт: результати аудиту недоступні</strong>
       <p>Аудит нормативних вимог недоступний — перевірку не виконано. Відсутність записів нижче не підтверджує відповідність нормам.</p>
       ${data.auditError ? `<p class="audit-banner-detail">${escapeHtml(data.auditError)}</p>` : ""}
     </div>`
-      : data.auditStatus === "demo"
-        ? `<div class="audit-banner audit-banner-demo" role="status">
+        : data.auditStatus === "demo"
+          ? `<div class="audit-banner audit-banner-demo" role="status">
       <strong>Демонстраційний звіт: аудит не проводився</strong>
       <p>Локальний демонстраційний режим містить ілюстративні дані; перевірку відповідності нормативним вимогам не виконано.</p>
     </div>`
-        : data.auditStatus === "pending"
-          ? `<div class="audit-banner audit-banner-pending" role="status">
+          : data.auditStatus === "pending"
+            ? `<div class="audit-banner audit-banner-pending" role="status">
       <strong>Очікується завершення аудиту</strong>
       <p>Перевірку відповідності нормативним вимогам ще не завершено. Дані про порушення можуть бути неповними.</p>
     </div>`
-          : "";
+            : "";
 
-  const findingsSummaryValueHtml =
-    data.auditStatus === "unavailable"
-      ? "Недоступно"
-      : data.auditStatus === "demo"
-        ? "Деморежим"
-        : data.auditStatus === "pending"
-          ? "Очікується"
-          : String(data.summary.findingCount);
-
-  const findingsSummarySubHtml =
-    data.auditStatus === "unavailable"
-      ? "Аудит не виконано — звіт неповний"
-      : data.auditStatus === "demo"
-        ? "Аудит не проводився"
-        : data.auditStatus === "pending"
-          ? "Очікується завершення аудиту"
-          : `Критичних: ${data.summary.criticalCount} · Попереджень: ${data.summary.warningCount} · Конфліктів: ${data.summary.conflictCount}`;
+  const summaryCardsHtml = summaryCards
+    .map(
+      (card) => `<div class="summary-card">
+        <span class="label">${escapeHtml(card.label)}</span>
+        <span class="value">${escapeHtml(card.value)}</span>
+        <span class="sub">${escapeHtml(card.sub)}</span>
+      </div>`,
+    )
+    .join("\n      ");
 
   const findingsHtml =
-    data.auditStatus === "unavailable"
+    data.auditStatus === "failed"
       ? `<div class="audit-banner audit-banner-unavailable" role="alert">
+          <strong>Аудит не виконано</strong>
+          <p>Неповний звіт: обробка креслення завершилася з помилкою, перевірку нормативних вимог не проведено.</p>
+          ${data.auditError ? `<p class="audit-banner-detail">${escapeHtml(data.auditError)}</p>` : ""}
+        </div>`
+      : data.auditStatus === "unavailable"
+        ? `<div class="audit-banner audit-banner-unavailable" role="alert">
           <strong>Аудит нормативних вимог недоступний — перевірку не виконано.</strong>
           ${data.auditError ? `<p class="audit-banner-detail">${escapeHtml(data.auditError)}</p>` : ""}
         </div>`
-      : data.auditStatus === "demo"
-        ? `<div class="audit-banner audit-banner-demo" role="status">
+        : data.auditStatus === "demo"
+          ? `<div class="audit-banner audit-banner-demo" role="status">
           <strong>Демонстраційний звіт: аудит не проводився.</strong>
           <p>Для отримання реального аудиту завантажте власне креслення та виконайте перевірку.</p>
         </div>`
-        : data.auditStatus === "pending"
-          ? `<div class="audit-banner audit-banner-pending" role="status">
+          : data.auditStatus === "pending"
+            ? `<div class="audit-banner audit-banner-pending" role="status">
           <strong>Очікується завершення аудиту.</strong>
           <p>Результати перевірки з’являться після завершення обробки.</p>
         </div>`
-          : data.findings.length === 0
-            ? `<p class="empty-box">Порушень відповідності нормативним вимогам не виявлено.</p>`
-            : data.findings
+            : data.findings.length === 0
+              ? `<p class="empty-box">Порушень відповідності нормативним вимогам не виявлено.</p>`
+              : data.findings
           .map((item) => {
             const clauseText = item.isNeedsVerification
               ? "Пункт не підтверджено"
@@ -1131,33 +1254,18 @@ export function generateReportHtml(data: EngineeringReportData): string {
     ${auditBannerHtml}
 
     <section class="summary-grid" aria-label="Зведення проєкту">
-      <div class="summary-card">
-        <span class="label">Приміщення</span>
-        <span class="value">${data.summary.roomCount}</span>
-        <span class="sub">Загальна площа: ${escapeHtml(formatMetricNumber(data.totalAreaM2))} м²</span>
-      </div>
-      <div class="summary-card">
-        <span class="label">Розміщені прилади</span>
-        <span class="value">${data.summary.deviceCount}</span>
-        <span class="sub">Димових: ${data.totalDevices.smoke_detector} · Теплових: ${data.totalDevices.heat_detector} · Оповіщ.: ${data.totalDevices.sounder} · Ручних: ${data.totalDevices.manual_call_point}</span>
-      </div>
-      <div class="summary-card">
-        <span class="label">Виявлені порушення</span>
-        <span class="value">${findingsSummaryValueHtml}</span>
-        <span class="sub">${findingsSummarySubHtml}</span>
-      </div>
-      <div class="summary-card">
-        <span class="label">Правила до перевірки</span>
-        <span class="value">${data.summary.needsVerificationCount}</span>
-        <span class="sub">Пункти зі статусом «Треба перевірити»</span>
-      </div>
+      ${summaryCardsHtml}
     </section>
 
     <section class="report-section" aria-label="Приміщення та прилади">
       <h2>Приміщення та кількість приладів</h2>
       ${
         data.rooms.length === 0 && data.unassignedDevices.total === 0
-          ? '<p class="empty-box">Приміщень у кресленні не знайдено.</p>'
+          ? `<p class="empty-box">${
+              data.auditStatus === "failed"
+                ? "Не вдалося отримати приміщення через помилку обробки креслення."
+                : "Приміщень у кресленні не знайдено."
+            }</p>`
           : `<table>
         <thead>
           <tr>

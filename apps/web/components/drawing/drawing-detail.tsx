@@ -27,7 +27,7 @@ import { FindingsPanel } from "./findings-panel";
 import { EngineeringReport } from "./engineering-report";
 import { useFindings } from "@/lib/drawing/use-findings";
 import { fetchFindings, findingTarget } from "@/lib/drawing/findings";
-import { buildEngineeringReportData, downloadHtmlReport, isDemoDrawing, resolveFindingsAuditState, triggerBlobDownload, type ReportAuditStatus } from "@/lib/drawing/report";
+import { buildEngineeringReportData, downloadHtmlReport, isDemoDrawing, isDrawingProcessingFailed, resolveFindingsAuditState, triggerBlobDownload, type ReportAuditStatus } from "@/lib/drawing/report";
 import type { DrawingPoint, DrawingViewportController } from "@/lib/drawing/viewer-adapter";
 
 export type DrawingTab = "plan" | "rooms" | "rules" | "findings" | "report";
@@ -248,6 +248,14 @@ function DrawingDetailContent({
   const resultDownloadAvailable = metadata.status === "processed" && !!result?.downloadUrl;
   const error = state.detail.error || state.process.error || state.place.error || state.jobError;
   const processingFailed = state.currentJob?.status === "failed";
+  const isProcessingError = isDrawingProcessingFailed(metadata.status) || processingFailed;
+  const processingFailureMessage = isProcessingError
+    ? processingErrorMessage(
+        result?.drawing.errorMessage ??
+          state.currentJob?.errorMessage ??
+          ("errorMessage" in metadata ? (metadata as { errorMessage?: unknown }).errorMessage : null),
+      )
+    : null;
   // `processed` only means the placement step finished; skipped rooms/zones come with reasons.
   // The report of the POST that just ran wins; otherwise the one the API stored with the
   // result, so a reload or a shared link shows the same reasons and warnings next to it.
@@ -375,7 +383,37 @@ function DrawingDetailContent({
         <button className={button} onClick={() => setConfirmReprocess(false)}>Скасувати</button>
       </div>}
       {error && <p role="alert" className={errorMessage}>{drawingErrorMessage(error)}</p>}
-      {(metadata.status === "failed" || metadata.status === "error" || processingFailed) && <p role="alert" className={errorMessage}>{processingErrorMessage(result?.drawing.errorMessage ?? state.currentJob?.errorMessage)}</p>}
+      {isProcessingError && (
+        <div role="alert" data-slot="processing-error-banner" className={cn(errorMessage, "space-y-3")}>
+          <div className="space-y-1">
+            <p className="font-medium">{processingFailureMessage}</p>
+            <p className="text-xs">
+              Ви можете повторити обробку поточного файла або завантажити оновлений DXF через «Замінити файл».
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              className={primaryButton}
+              disabled={state.busy || editor.blocked || state.detail.isFetching}
+              onClick={() => {
+                if (state.busy || editor.blocked || state.detail.isFetching) return;
+                state.start();
+              }}
+            >
+              {state.process.isPending || state.busy ? "Повторна обробка…" : "Повторити обробку"}
+            </button>
+            <Link
+              className={button}
+              href="/upload"
+              aria-disabled={editor.blocked || undefined}
+              onClick={event => { if (editor.blocked) event.preventDefault(); }}
+            >
+              Завантажити новий файл
+            </Link>
+          </div>
+        </div>
+      )}
       {state.timedOut && <p role="status">Автоматичне оновлення зупинено через 2 хвилини. Обробка може тривати на сервері. Натисніть «Оновити стан», щоб перевірити результат.</p>}
       {download.isError && <p role="alert" data-print-hide="true" className={errorMessage}>{drawingErrorMessage(download.error)}</p>}
       {download.isSuccess && (
@@ -584,7 +622,7 @@ function DrawingDetailContent({
                 <span className="min-w-0 break-words">{room.name ?? `Приміщення ${index + 1}`}</span>
                 <span>{room.area.toLocaleString("uk-UA", { maximumFractionDigits: 2 })} м²</span>
               </li>)}
-            </ul> : <p>Приміщень не знайдено.</p>}
+            </ul> : <p>{isProcessingError ? "Не вдалося отримати приміщення." : "Приміщень не знайдено."}</p>}
             {!result.devices.length && <p>Сповіщувачів не знайдено.</p>}
           </details> : <EmptyState title={metadata.status === "processed" ? "Результат ще недоступний" : "Результату обробки ще немає"}
             description={metadata.status === "processed" ? "Сервер повернув лише відомості про креслення. Приміщення, сповіщувачі та DXF результату поки недоступні." : "Після обробки тут з’являться приміщення, їхні площі та кількість сповіщувачів."} />}
@@ -639,6 +677,8 @@ function DrawingDetailContent({
               }}
               zones={features.data?.zones}
               rooms={mappedRooms}
+              hasError={isProcessingError}
+              errorMessage={processingFailureMessage}
               selectedRoomId={selectedRoomId}
               onSelectRoom={(room) => setSelectedRoomId(room.id ?? null)}
               onNavigateToPlan={(room) => {
@@ -686,12 +726,17 @@ function DrawingDetailContent({
         const auditState = resolveFindingsAuditState({
           drawingStatus: metadata.status,
           isDemo: isDemoDrawing(metadata, demo),
+          processingFailed: isProcessingError,
           suspended: findingsSuspended,
           isPending: findings.isPending,
           isFetching: findings.isFetching,
           isError: findings.isError,
           isSuccess: findings.isSuccess,
-          errorMessage: findings.isError ? drawingErrorMessage(findings.error) : null,
+          errorMessage: isProcessingError
+            ? processingFailureMessage
+            : findings.isError
+              ? drawingErrorMessage(findings.error)
+              : null,
         });
         return (
           <DrawingReportTab
@@ -762,7 +807,7 @@ function DrawingReportTab({
     [metadata, result, findings, rules, roomTypes.data, placementWarnings, auditStatus, auditError],
   );
 
-  if (!result) {
+  if (!result && auditStatus !== "failed") {
     return (
       <EmptyState
         title="Звіт ще недоступний"
