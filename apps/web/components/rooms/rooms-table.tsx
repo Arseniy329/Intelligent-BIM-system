@@ -53,6 +53,8 @@ export interface RoomsTableProps {
   onConfirmRoom?: (room: Room) => void;
   onConfirmAllRooms?: () => void;
   onZoneSaved?: (zone: RoomZone, height: number) => void;
+  hasError?: boolean;
+  errorMessage?: string | null;
   className?: string;
 }
 
@@ -200,6 +202,8 @@ export function RoomsTable({
   onConfirmRoom,
   onConfirmAllRooms,
   onZoneSaved,
+  hasError = false,
+  errorMessage = null,
   className,
 }: RoomsTableProps) {
   const queryClient = useQueryClient();
@@ -240,6 +244,7 @@ export function RoomsTable({
 
   // Dynamic counts for sub-header
   const total = rooms.length;
+  const isEmptyError = Boolean(hasError) && total === 0;
   const unconfirmedCount = rooms.filter(
     (r) => r.isConfirmed === false || r.status === "unconfirmed"
   ).length;
@@ -251,7 +256,7 @@ export function RoomsTable({
 
   // Check blocking reasons for the bottom warning banner
   const blockingReasons = getRoomBlockingReasons(rooms, hasUnsavedChanges, new Set(zones.map(zone => zone.roomId)));
-  const hasBlocking = blockingReasons.length > 0;
+  const hasBlocking = !isEmptyError && blockingReasons.length > 0;
 
   const handleRoomClick = (room: Room) => {
     if (zoneEditor?.blocked) return;
@@ -272,10 +277,21 @@ export function RoomsTable({
           </h2>
           <p
             data-slot="rooms-summary"
-            className="text-sm text-[var(--bim-color-text-secondary)]"
+            className={cn(
+              "text-sm",
+              isEmptyError
+                ? "text-[var(--bim-color-semantic-error)]"
+                : "text-[var(--bim-color-text-secondary)]",
+            )}
           >
-            {pluralizeRooms(total)} · {unconfirmedCount} не підтверджено ·{" "}
-            {incompleteCount} з неповними даними
+            {isEmptyError ? (
+              "Немає даних"
+            ) : (
+              <>
+                {pluralizeRooms(total)} · {unconfirmedCount} не підтверджено ·{" "}
+                {incompleteCount} з неповними даними
+              </>
+            )}
           </p>
         </div>
         {unconfirmedCount > 0 && onConfirmAllRooms && (
@@ -310,9 +326,25 @@ export function RoomsTable({
               <TableRow>
                 <TableCell
                   colSpan={7}
-                  className="h-28 text-center text-[var(--bim-color-text-secondary)]"
+                  className={cn(
+                    "h-28 text-center",
+                    isEmptyError
+                      ? "text-[var(--bim-color-semantic-error)]"
+                      : "text-[var(--bim-color-text-secondary)]",
+                  )}
                 >
-                  Приміщень не знайдено.
+                  {isEmptyError ? (
+                    <div role="alert" className="space-y-1">
+                      <p className="font-medium">Не вдалося отримати приміщення</p>
+                      {errorMessage && (
+                        <p className="text-xs text-[var(--bim-color-text-secondary)]">
+                          {errorMessage}
+                        </p>
+                      )}
+                    </div>
+                  ) : (
+                    "Приміщень не знайдено."
+                  )}
                 </TableCell>
               </TableRow>
             ) : (
@@ -591,7 +623,7 @@ export function RoomsTable({
         <div className="px-4 py-3 bg-[var(--bim-color-surface-subtle)] border-t border-[var(--bim-color-border-subtle)] text-xs text-[var(--bim-color-text-secondary)] flex items-center justify-between">
           <span>Клік по назві виділяє те саме приміщення на плані.</span>
           <span className="font-mono text-[11px] text-slate-600">
-            Всього {total}
+            {isEmptyError ? "Немає даних" : `Всього ${total}`}
           </span>
         </div>
       </div>
