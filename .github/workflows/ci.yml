@@ -68,7 +68,7 @@ jobs:
       - name: Test
         run: SUPABASE_URL="https://mock.supabase.co" SUPABASE_SERVICE_ROLE_KEY="mock-key" python -m unittest discover -s apps/api/tests
 
-    e2e:
+  e2e:
     name: Playwright end-to-end
     runs-on: ubuntu-latest
     if: ${{ github.event_name == 'push' }}
