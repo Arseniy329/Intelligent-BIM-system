@@ -13,7 +13,16 @@ INSUFFICIENT_DATA = "insufficient_data"
 
 REASON_NO_HEIGHT = "Не введено висоту"
 REASON_NO_PLACEMENT_RULE = "Немає правила розміщення для цього типу приладу"
+# BIM-221: приміщення без визначеного типу не розміщуємо за загальним правилом —
+# норми залежать від призначення приміщення, тож інженер має задати тип.
+REASON_ROOM_TYPE_UNKNOWN = "Тип приміщення не визначено: задайте тип приміщення"
 REASON_BAD_OUTLINE = "Некоректний контур"
+
+# BIM-221: типи детекторів, серед яких тип приладу обирається за типом приміщення.
+DETECTOR_DEVICE_TYPES: tuple[str, ...] = ("smoke_detector", "heat_detector")
+# Коди типу приміщення, що означають «тип не задано» (див. room_types.json:
+# 'unknown' = «Тип не визначено»).
+UNSET_ROOM_TYPE_CODES = frozenset({"", "unknown"})
 REASON_PLACEMENT_FAILED = (
     "Не вдалося розмістити прилади: контур некоректний або сітка надто щільна"
 )
@@ -618,6 +627,140 @@ def place_targets(
         except ValueError:
             # Один зіпсований контур не повинен скасовувати розміщення в інших
             # приміщеннях: частина лишається видимою з причиною.
+            outcomes.append(
+                PlacementOutcome(
+                    target,
+                    INSUFFICIENT_DATA,
+                    REASON_PLACEMENT_FAILED,
+                    rule=decision.rule,
+                )
+            )
+            continue
+        outcomes.append(
+            PlacementOutcome(target, PLACED, rule=decision.rule, devices=list(devices))
+        )
+    return outcomes
+
+
+def _room_type_is_unset(room_type: str | None) -> bool:
+    normalized = (room_type or "").strip().casefold()
+    return not normalized or normalized in UNSET_ROOM_TYPE_CODES
+
+
+def detector_device_type_for_room(
+    rules: Sequence[Mapping[str, object]], room_type: str | None
+) -> str:
+    """Тип детектора для приміщення за його типом (BIM-221).
+
+    За замовчуванням — димовий. Тепловий — лише якщо для цього типу приміщення в
+    таблиці rules є правило теплового детектора (напр. кухня). Тобто тип приладу —
+    з даних (умова ``room_types``), а не з коду: щоб приміщення певного типу
+    використовувало тепловий детектор, треба додати правило ``heat_detector`` із
+    цим типом у ``room_types``.
+    """
+    normalized = (room_type or "").strip().casefold()
+    if _room_type_is_unset(room_type):
+        return "smoke_detector"
+    for row in rules:
+        if str(row.get("device_type") or "") != "heat_detector":
+            continue
+        if str(row.get("value_kind") or "") != "max_grid_spacing_m":
+            continue
+        raw_room_types = row.get("room_types") or []
+        if not isinstance(raw_room_types, (list, tuple)):
+            continue
+        room_types = {
+            str(item).strip().casefold() for item in raw_room_types if str(item).strip()
+        }
+        if normalized in room_types:
+            return "heat_detector"
+    return "smoke_detector"
+
+
+def resolve_detector_rule_for_room(
+    rules: Sequence[Mapping[str, object]],
+    *,
+    room_type: str | None,
+    height_m: float | None,
+    value_kind: str = "max_grid_spacing_m",
+) -> RuleDecision:
+    """Спільний для GET креслення і POST /place вибір ТИПУ детектора + правила
+    за типом приміщення й висотою (BIM-221).
+
+    Єдине джерело правди, щоб статус на картці ДО розміщення й результат /place
+    не розходились: напр. у кухні, де підходить теплове правило, а димове для
+    цієї висоти — ні, обидва шляхи обирають однакові тип приладу й правило.
+
+    * тип приміщення не задано (порожній / «unknown») → правила немає, причина
+      ``REASON_ROOM_TYPE_UNKNOWN`` (критерій приймання №3);
+    * інакше тип приладу — за ``detector_device_type_for_room`` (кухня → тепловий,
+      решта → димовий), а правило — ``resolve_rule_for_height`` для цього типу.
+
+    Статус правила (verified / needs_review) НЕ підвищується: повертається саме
+    те правило, що в каталозі.
+    """
+    if _room_type_is_unset(room_type):
+        return RuleDecision(None, REASON_ROOM_TYPE_UNKNOWN)
+    device_type = detector_device_type_for_room(rules, room_type)
+    return resolve_rule_for_height(
+        rules,
+        device_type=device_type,
+        room_type=room_type,
+        height_m=height_m,
+        value_kind=value_kind,
+    )
+
+
+def place_detector_targets(
+    targets: Sequence[PlacementTarget],
+    rules: Sequence[Mapping[str, object]],
+    *,
+    unit_scale_m: float | None = None,
+) -> list[PlacementOutcome]:
+    """Розмістити детектори, обираючи тип приладу за типом приміщення (BIM-221).
+
+    Відрізняється від ``place_targets`` двома речами:
+    * тип приміщення не задано (порожній або «unknown») — приміщення отримує
+      статус «недостатньо даних» і НЕ розміщується за загальним правилом
+      (критерій приймання №3);
+    * тип детектора (димовий / тепловий) береться за типом приміщення
+      (``detector_device_type_for_room``), а вже потім для цього типу приладу
+      обирається правило за висотою. Тип розміщеного приладу — у
+      ``outcome.rule.device_type``.
+
+    Вибір типу й правила — через спільний ``resolve_detector_rule_for_room``, щоб
+    збігатися з карткою статусу в GET креслення.
+    """
+    outcomes: list[PlacementOutcome] = []
+    for target in targets:
+        if target.skip_reason is not None:
+            outcomes.append(
+                PlacementOutcome(target, INSUFFICIENT_DATA, target.skip_reason)
+            )
+            continue
+
+        if len(target.coords) < 3:
+            outcomes.append(
+                PlacementOutcome(target, INSUFFICIENT_DATA, REASON_BAD_OUTLINE)
+            )
+            continue
+
+        decision = resolve_detector_rule_for_room(
+            rules,
+            room_type=target.room_type,
+            height_m=target.height_m,
+        )
+        if decision.rule is None:
+            outcomes.append(
+                PlacementOutcome(target, INSUFFICIENT_DATA, decision.reason)
+            )
+            continue
+
+        try:
+            devices = place_devices_from_rule(
+                target.coords, decision.rule, unit_scale_m=unit_scale_m
+            )
+        except ValueError:
             outcomes.append(
                 PlacementOutcome(
                     target,
