@@ -8,10 +8,17 @@ const appUrl = process.env.E2E_APP_URL;
 
 const ACTIONS_LABEL = "Дії з кресленням";
 const RESULT_LABEL = "Результат обробки";
+const ROOM_NAMES = ["Evacuation Corridor", "Hall-Atrium", "Office"];
 
 // Читає число після конкретної мітки: "Приміщень: 3 · Сповіщувачів: 0" -> 0 для "Сповіщувачів"
 export function parseCounter(text: string, label: string): number | null {
   const match = text.match(new RegExp(`${label}:\\s*(\\d+)`));
+  return match ? Number(match[1]) : null;
+}
+
+// "3 приміщення · 2 не підтверджено · 0 з неповними даними" -> 2
+export function parseUnconfirmed(text: string): number | null {
+  const match = text.match(/(\d+)\s+не підтверджено/);
   return match ? Number(match[1]) : null;
 }
 
@@ -64,12 +71,56 @@ async function openDetailsSection(
   return details;
 }
 
+// Вкладка сторінки креслення (План, Приміщення, ...): може бути tab, button або link
+function pageTab(page: Page, name: string): Locator {
+  return page
+    .getByRole("tab", { name, exact: true })
+    .or(page.getByRole("button", { name, exact: true }))
+    .or(page.getByRole("link", { name, exact: true }));
+}
+
+// Відкриває вкладку "Приміщення" і підтверджує кожне приміщення
+async function confirmAllRooms(page: Page) {
+  await pageTab(page, "Приміщення").click();
+
+  const summaryLine = page.getByText(/\d+\s+не підтверджено/);
+  await expect(summaryLine).toBeVisible({ timeout: 60_000 });
+
+  // Діагностика: стан вкладки до підтвердження (потрапляє в артефакти при падінні)
+  await test.info().attach("rooms-before-confirm.png", {
+    body: await page.screenshot({ fullPage: true }),
+    contentType: "image/png",
+  });
+  console.log("ROOMS PANEL TEXT:\n" + (await page.locator("body").innerText()));
+
+  for (const name of ROOM_NAMES) {
+    const row = page.getByRole("row").filter({ hasText: name });
+    await expect(row).toBeVisible({ timeout: 30_000 });
+    const confirmButton = row.getByRole("button", { name: /Підтвердити/ });
+    if ((await confirmButton.count()) > 0) {
+      await confirmButton.click();
+    }
+  }
+
+  // Доказ: застосунок сам показує, що непідтверджених приміщень не залишилось
+  await expect
+    .poll(async () => parseUnconfirmed(await summaryLine.innerText()), { timeout: 60_000 })
+    .toBe(0);
+}
+
 // Перевірка парсера лічильників: не потребує застосунку і не пропускається в CI
 test("counter parser distinguishes zero and non-zero detectors", () => {
   expect(parseCounter("Приміщень: 3 · Сповіщувачів: 0", "Сповіщувачів")).toBe(0);
   expect(parseCounter("Приміщень: 3 · Сповіщувачів: 1", "Сповіщувачів")).toBe(1);
   expect(parseCounter("Приміщень: 3 · Сповіщувачів: 0", "Приміщень")).toBe(3);
   expect(parseCounter("немає лічильників", "Сповіщувачів")).toBeNull();
+});
+
+// Перевірка підрахунку непідтверджених приміщень
+test("unconfirmed counter reads the number before the label", () => {
+  expect(parseUnconfirmed("3 приміщення · 0 не підтверджено · 0 з неповними даними")).toBe(0);
+  expect(parseUnconfirmed("3 приміщення · 2 не підтверджено · 0 з неповними даними")).toBe(2);
+  expect(parseUnconfirmed("немає лічильників")).toBeNull();
 });
 
 // Перевірка підрахунку вставок у DXF
@@ -123,19 +174,24 @@ test("main user flow: login, upload DXF, rooms, placement, plan, export DXF", as
     .poll(async () => parseCounter(await countersLine.innerText(), "Приміщень"), { timeout: 120_000 })
     .toBeGreaterThanOrEqual(3);
 
-  // Зберігаємо фактичний вміст секції результату для звірки назв приміщень
+  // Назви приміщень з відповіді обробки для цього DXF
+  for (const name of ROOM_NAMES) {
+    await expect(resultDetails.getByText(name, { exact: true })).toBeVisible();
+  }
+
+  // Зберігаємо фактичний вміст секції результату
   const resultSectionText = await resultDetails.innerText();
   console.log("RESULT SECTION TEXT:\n" + resultSectionText);
   await test.info().attach("result-section.txt", {
     body: resultSectionText,
     contentType: "text/plain",
   });
-  await test.info().attach("result-section.png", {
-    body: await resultDetails.screenshot(),
-    contentType: "image/png",
-  });
 
-  // 5. Розміщення сповіщувачів
+  // 5. Підтвердження приміщень (без цього "Розмістити" заблоковано)
+  await confirmAllRooms(page);
+  await pageTab(page, "План").click();
+
+  // 6. Розміщення сповіщувачів
   const placeButton = page.getByRole("button", { name: /^Розмістити$/ });
   await openDetailsSection(page, ACTIONS_LABEL, placeButton);
   await expect(placeButton).toBeEnabled({ timeout: 60_000 });
@@ -150,8 +206,9 @@ test("main user flow: login, upload DXF, rooms, placement, plan, export DXF", as
     })
     .toBeGreaterThan(0);
 
-  // 6. Експорт DXF
+  // 7. Експорт DXF (кнопка лежить у меню "Дії з кресленням")
   const exportButton = page.getByRole("button", { name: "Завантажити DXF результату" });
+  await openDetailsSection(page, ACTIONS_LABEL, exportButton);
   await expect(exportButton).toBeEnabled({ timeout: 120_000 });
 
   const [download] = await Promise.all([
