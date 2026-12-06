@@ -71,6 +71,21 @@ async function openDetailsSection(
   return details;
 }
 
+// Закриває секцію звичайним кліком по summary і перевіряє, що open більше немає
+async function closeDetailsSection(page: Page, ariaLabel: string, timeout = 15_000): Promise<void> {
+  const { details, summary } = getSection(page, ariaLabel);
+
+  await expect(summary).toBeVisible({ timeout });
+  const isOpen = await details.evaluate((el) => (el as HTMLDetailsElement).open);
+  if (isOpen) {
+    await summary.click({ timeout });
+  }
+
+  await expect
+    .poll(async () => details.evaluate((el) => (el as HTMLDetailsElement).open), { timeout })
+    .toBe(false);
+}
+
 // Вкладка сторінки креслення (План, Приміщення, ...): може бути tab, button або link
 function pageTab(page: Page, name: string): Locator {
   return page
@@ -81,6 +96,9 @@ function pageTab(page: Page, name: string): Locator {
 
 // Відкриває вкладку "Приміщення" і підтверджує кожне приміщення
 async function confirmAllRooms(page: Page) {
+  // Відкрите меню "Дії з кресленням" перекриває таблицю приміщень
+  await closeDetailsSection(page, ACTIONS_LABEL);
+
   await pageTab(page, "Приміщення").click();
 
   const summaryLine = page.getByText(/\d+\s+не підтверджено/);
@@ -98,7 +116,8 @@ async function confirmAllRooms(page: Page) {
     await expect(row).toBeVisible({ timeout: 30_000 });
     const confirmButton = row.getByRole("button", { name: /Підтвердити/ });
     if ((await confirmButton.count()) > 0) {
-      await confirmButton.click();
+      // Обмежений час на клік: повторне перекриття не з'їдає весь бюджет тесту
+      await confirmButton.click({ timeout: 15_000 });
     }
   }
 
