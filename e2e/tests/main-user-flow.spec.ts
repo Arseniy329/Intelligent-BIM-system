@@ -9,20 +9,37 @@ const appUrl = process.env.E2E_APP_URL;
 const ACTIONS_LABEL = "Дії з кресленням";
 const RESULT_LABEL = "Результат обробки";
 
+// Читає число після конкретної мітки: "Приміщень: 3 · Сповіщувачів: 0" -> 0 для "Сповіщувачів"
+export function parseCounter(text: string, label: string): number | null {
+  const match = text.match(new RegExp(`${label}:\\s*(\\d+)`));
+  return match ? Number(match[1]) : null;
+}
+
+type Section = { details: Locator; summary: Locator };
+
+function getSection(page: Page, ariaLabel: string): Section {
+  if (ariaLabel === ACTIONS_LABEL) {
+    // У розмітці aria-label стоїть лише на summary, details — його безпосередній батько
+    const summary = page.locator(`summary[aria-label="${ACTIONS_LABEL}"]`);
+    const details = summary.locator("xpath=..");
+    return { details, summary };
+  }
+  // Для результату aria-label стоїть на самому details
+  const details = page.locator(`details[aria-label="${ariaLabel}"]`);
+  const summary = details.locator("> summary");
+  return { details, summary };
+}
+
 async function openDetailsSection(
   page: Page,
   ariaLabel: string,
   expectedInside?: Locator,
   timeout = 60_000
 ): Promise<Locator> {
-  const details = page.locator(`details[aria-label="${ariaLabel}"]`);
-  const summary =
-    ariaLabel === ACTIONS_LABEL
-      ? page.locator(`summary[aria-label="${ACTIONS_LABEL}"]`)
-      : details.locator("> summary");
+  const { details, summary } = getSection(page, ariaLabel);
 
-  await expect(details).toBeAttached({ timeout });
   await expect(summary).toBeVisible({ timeout });
+  await expect(details).toBeAttached({ timeout });
 
   // Клікаємо лише якщо секція закрита
   const isOpen = await details.evaluate((el) => (el as HTMLDetailsElement).open);
@@ -30,7 +47,7 @@ async function openDetailsSection(
     await summary.click();
   }
 
-  // Доводимо, що саме цей контейнер відкрився, а не просто дочекались таймауту
+  // Доводимо, що саме цей контейнер відкрився
   await expect
     .poll(async () => details.evaluate((el) => (el as HTMLDetailsElement).open), { timeout })
     .toBe(true);
@@ -42,13 +59,15 @@ async function openDetailsSection(
   return details;
 }
 
-function extractNumber(text: string): number {
-  const match = text.match(/\d+/);
-  return match ? Number(match[0]) : 0;
-}
+// Перевірка парсера лічильників: не потребує застосунку і не пропускається в CI
+test("counter parser distinguishes zero and non-zero detectors", () => {
+  expect(parseCounter("Приміщень: 3 · Сповіщувачів: 0", "Сповіщувачів")).toBe(0);
+  expect(parseCounter("Приміщень: 3 · Сповіщувачів: 1", "Сповіщувачів")).toBe(1);
+  expect(parseCounter("Приміщень: 3 · Сповіщувачів: 0", "Приміщень")).toBe(3);
+  expect(parseCounter("немає лічильників", "Сповіщувачів")).toBeNull();
+});
 
 test("main user flow: login, upload DXF, rooms, placement, plan, export DXF", async ({ page }) => {
-  // Загальний таймаут тесту має бути більшим за суму внутрішніх очікувань
   test.setTimeout(8 * 60_000);
 
   // У CI відсутні змінні середовища = помилка, а не тихий пропуск
@@ -84,8 +103,13 @@ test("main user flow: login, upload DXF, rooms, placement, plan, export DXF", as
 
   // 4. Перевірка приміщень
   const resultDetails = page.locator(`details[aria-label="${RESULT_LABEL}"]`);
-  const roomsCounter = resultDetails.getByText(/Приміщень:/);
-  await openDetailsSection(page, RESULT_LABEL, roomsCounter, 120_000);
+  // Один рядок з обома лічильниками: "Приміщень: N · Сповіщувачів: M"
+  const countersLine = resultDetails.getByText(/Приміщень:/);
+  await openDetailsSection(page, RESULT_LABEL, countersLine, 120_000);
+
+  await expect
+    .poll(async () => parseCounter(await countersLine.innerText(), "Приміщень"), { timeout: 120_000 })
+    .toBeGreaterThanOrEqual(3);
   await expect(resultDetails.getByText("101", { exact: true })).toBeVisible();
   await expect(resultDetails.getByText("102", { exact: true })).toBeVisible();
   await expect(resultDetails.getByText("103", { exact: true })).toBeVisible();
@@ -96,12 +120,13 @@ test("main user flow: login, upload DXF, rooms, placement, plan, export DXF", as
   await expect(placeButton).toBeEnabled({ timeout: 60_000 });
   await placeButton.click();
 
-  const detectorsCounter = resultDetails.getByText(/Сповіщувачів:/);
-  await openDetailsSection(page, RESULT_LABEL, detectorsCounter, 120_000);
+  await openDetailsSection(page, RESULT_LABEL, countersLine, 120_000);
 
-  // Реально розміщено хоча б один сповіщувач
+  // Читаємо саме число після "Сповіщувачів:", а не перше число в рядку
   await expect
-    .poll(async () => extractNumber(await detectorsCounter.innerText()), { timeout: 120_000 })
+    .poll(async () => parseCounter(await countersLine.innerText(), "Сповіщувачів"), {
+      timeout: 120_000,
+    })
     .toBeGreaterThan(0);
 
   // 6. Експорт DXF
