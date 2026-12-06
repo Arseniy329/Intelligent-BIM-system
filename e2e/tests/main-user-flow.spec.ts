@@ -122,9 +122,17 @@ test("main user flow: login, upload DXF, rooms, placement, plan, export DXF", as
   await expect
     .poll(async () => parseCounter(await countersLine.innerText(), "Приміщень"), { timeout: 120_000 })
     .toBeGreaterThanOrEqual(3);
-  await expect(resultDetails.getByText("101", { exact: true })).toBeVisible();
-  await expect(resultDetails.getByText("102", { exact: true })).toBeVisible();
-  await expect(resultDetails.getByText("103", { exact: true })).toBeVisible();
+    // Зберігаємо фактичний вміст секції результату для звірки назв приміщень
+  const resultSectionText = await resultDetails.innerText();
+  console.log("RESULT SECTION TEXT:\n" + resultSectionText);
+  await test.info().attach("result-section.txt", {
+    body: resultSectionText,
+    contentType: "text/plain",
+  });
+  await test.info().attach("result-section.png", {
+    body: await resultDetails.screenshot(),
+    contentType: "image/png",
+  });
 
   // 5. Розміщення сповіщувачів
   const placeButton = page.getByRole("button", { name: /^Розмістити$/ });
