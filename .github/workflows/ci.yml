@@ -96,6 +96,15 @@ jobs:
           E2E_APP_URL: ${{ secrets.E2E_APP_URL }}
         run: npx playwright test --config=e2e/playwright.config.ts
 
+      - name: Upload Playwright results
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-results
+          path: test-results/
+          retention-days: 3
+          if-no-files-found: ignore
+
   migrations:
     name: Supabase Migrations
     runs-on: ubuntu-latest
