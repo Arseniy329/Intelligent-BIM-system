@@ -122,7 +122,8 @@ test("main user flow: login, upload DXF, rooms, placement, plan, export DXF", as
   await expect
     .poll(async () => parseCounter(await countersLine.innerText(), "Приміщень"), { timeout: 120_000 })
     .toBeGreaterThanOrEqual(3);
-    // Зберігаємо фактичний вміст секції результату для звірки назв приміщень
+
+  // Зберігаємо фактичний вміст секції результату для звірки назв приміщень
   const resultSectionText = await resultDetails.innerText();
   console.log("RESULT SECTION TEXT:\n" + resultSectionText);
   await test.info().attach("result-section.txt", {
