@@ -1,5 +1,5 @@
 import { expect, Locator, Page, test } from "@playwright/test";
-import { stat } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { resolve } from "node:path";
 
 const email = process.env.E2E_USER_EMAIL;
@@ -13,6 +13,11 @@ const RESULT_LABEL = "Результат обробки";
 export function parseCounter(text: string, label: string): number | null {
   const match = text.match(new RegExp(`${label}:\\s*(\\d+)`));
   return match ? Number(match[1]) : null;
+}
+
+// Рахує сутності INSERT (вставки блоків) у текстовому DXF
+export function countInserts(dxfText: string): number {
+  return (dxfText.match(/^\s*0\s*\r?\n\s*INSERT\s*$/gm) ?? []).length;
 }
 
 type Section = { details: Locator; summary: Locator };
@@ -65,6 +70,13 @@ test("counter parser distinguishes zero and non-zero detectors", () => {
   expect(parseCounter("Приміщень: 3 · Сповіщувачів: 1", "Сповіщувачів")).toBe(1);
   expect(parseCounter("Приміщень: 3 · Сповіщувачів: 0", "Приміщень")).toBe(3);
   expect(parseCounter("немає лічильників", "Сповіщувачів")).toBeNull();
+});
+
+// Перевірка підрахунку вставок у DXF
+test("insert counter counts INSERT entities", () => {
+  const dxf = "0\nSECTION\n2\nENTITIES\n0\nINSERT\n8\n0\n0\nINSERT\n8\n0\n0\nENDSEC\n0\nEOF\n";
+  expect(countInserts(dxf)).toBe(2);
+  expect(countInserts("0\nSECTION\n0\nEOF\n")).toBe(0);
 });
 
 test("main user flow: login, upload DXF, rooms, placement, plan, export DXF", async ({ page }) => {
@@ -143,4 +155,10 @@ test("main user flow: login, upload DXF, rooms, placement, plan, export DXF", as
 
   const info = await stat(outFile);
   expect(info.size).toBeGreaterThan(0);
+
+  // Скачаний файл — справжній DXF із результатом розміщення
+  const resultText = await readFile(outFile, "utf8");
+  const originalText = await readFile(fixturePath, "utf8");
+  expect(resultText).toContain("EOF");
+  expect(countInserts(resultText)).toBeGreaterThan(countInserts(originalText));
 });
