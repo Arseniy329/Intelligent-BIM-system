@@ -10,7 +10,11 @@ API_DIR = Path(__file__).resolve().parent.parent
 if str(API_DIR) not in sys.path:
     sys.path.insert(0, str(API_DIR))
 
-from src.modules.cad.writer import add_devices_to_dxf, add_sensors_to_dxf
+from src.modules.cad.writer import (
+    add_compatible_polyline,
+    add_devices_to_dxf,
+    add_sensors_to_dxf,
+)
 
 
 class TestCadWriter(unittest.TestCase):
@@ -268,6 +272,91 @@ class TestCadWriter(unittest.TestCase):
                 None,
             ],
         )
+
+    def test_add_devices_to_r12_dxf_uses_polyline2d_blocks(self) -> None:
+        """R12 (AC1009) DXFs cannot hold LWPOLYLINE, so block outlines use POLYLINE."""
+        r12_input = self.temp_dir / "input_r12.dxf"
+        r12_output = self.temp_dir / "output_r12.dxf"
+
+        doc = ezdxf.new("R12")
+        doc.layers.add("WALLS", color=7)
+        doc.modelspace().add_polyline2d(
+            [(0, 0), (1000, 0), (1000, 1000), (0, 1000)],
+            close=True,
+            dxfattribs={"layer": "WALLS"},
+        )
+        doc.saveas(str(r12_input))
+
+        devices = [
+            (100.0, 100.0, "smoke_detector", "SMOKE_RULE"),
+            (200.0, 200.0, "heat_detector", "HEAT_RULE"),
+            (300.0, 300.0, "manual_call_point", "MCP_RULE"),
+            (400.0, 400.0, "sounder", "SOUNDER_RULE"),
+        ]
+        add_devices_to_dxf(r12_input, r12_output, devices)
+
+        out_doc = ezdxf.readfile(str(r12_output))
+        self.assertEqual(out_doc.dxfversion, "AC1009")
+
+        inserts = [e for e in out_doc.modelspace() if e.dxftype() == "INSERT"]
+        self.assertEqual(
+            [(e.dxf.name, e.dxf.layer) for e in inserts],
+            [
+                ("FIRE_DET_SMOKE", "SYS_FIRE_SENSORS"),
+                ("FIRE_DET_HEAT", "SYS_FIRE_SENSORS"),
+                ("FIRE_MCP", "SYS_FIRE_MCP"),
+                ("FIRE_SOUNDER", "SYS_FIRE_SOUNDERS"),
+            ],
+        )
+
+        for block_name, expected_vertices in (
+            ("FIRE_DET_HEAT", 3),
+            ("FIRE_MCP", 4),
+            ("FIRE_SOUNDER", 4),
+        ):
+            with self.subTest(block=block_name):
+                entities = list(out_doc.blocks.get(block_name))
+                polylines = [e for e in entities if e.dxftype() == "POLYLINE"]
+                self.assertEqual(len(polylines), 1)
+                self.assertTrue(polylines[0].is_closed)
+                self.assertEqual(len(polylines[0]), expected_vertices)
+
+    def test_add_compatible_polyline_translates_lwpolyline_attribs_for_r12(
+        self,
+    ) -> None:
+        """add_compatible_polyline maps const_width and strips unsupported keys."""
+        r12_doc = ezdxf.new("R12")
+        r12_msp = r12_doc.modelspace()
+        attribs = {
+            "layer": "WALLS",
+            "const_width": 2.5,
+            "count": 4,
+            "elevation": 10.0,
+        }
+        original = dict(attribs)
+
+        poly = add_compatible_polyline(
+            r12_msp,
+            [(0, 0), (100, 0), (100, 100), (0, 100)],
+            close=True,
+            dxfattribs=attribs,
+        )
+        self.assertEqual(attribs, original)
+        self.assertEqual(poly.dxftype(), "POLYLINE")
+        self.assertTrue(poly.is_closed)
+        self.assertEqual(poly.dxf.default_start_width, 2.5)
+        self.assertEqual(poly.dxf.default_end_width, 2.5)
+
+        r2010_doc = ezdxf.new("R2010")
+        lw_poly = add_compatible_polyline(
+            r2010_doc.modelspace(),
+            [(0, 0), (100, 0), (100, 100)],
+            close=True,
+            dxfattribs={"layer": "WALLS", "const_width": 2.5},
+        )
+        self.assertEqual(lw_poly.dxftype(), "LWPOLYLINE")
+        self.assertTrue(lw_poly.closed)
+        self.assertEqual(lw_poly.dxf.const_width, 2.5)
 
 
 if __name__ == "__main__":
