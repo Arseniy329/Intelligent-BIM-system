@@ -567,7 +567,8 @@ class TestDrawingsProcessEndpoint(unittest.TestCase):
                 "id": room_id,
                 "drawing_id": drawing_id,
                 "name": "Test Room",
-                "type": None,
+                # BIM-221: тип приміщення потрібен, інакше «недостатньо даних».
+                "type": "office",
                 "height": 3.0,
                 "area": 50.0,
                 "polygon": [
@@ -1231,6 +1232,7 @@ class TestDrawingsProcessEndpoint(unittest.TestCase):
         # (PATCH /rooms/{id}) до розміщення.
         for room_row in db["rooms"]:
             room_row["height"] = 3.0
+            room_row["type"] = "office"
 
         # Step 2: POST /drawings/{id}/place
         place_resp = self.client.post(f"/api/v1/drawings/{drawing_id}/place")
@@ -2308,10 +2310,10 @@ class TestSchemaFallback(unittest.TestCase):
         self.mock_supabase.storage.from_.return_value = mock_bucket
 
         with patch(
-            "src.modules.drawings.router.place_targets",
+            "src.modules.drawings.router.place_detector_targets",
             wraps=__import__(
-                "src.modules.placement.service", fromlist=["place_targets"]
-            ).place_targets,
+                "src.modules.placement.service", fromlist=["place_detector_targets"]
+            ).place_detector_targets,
         ) as spy_place_targets:
             response = self.client.post(f"/api/v1/drawings/{drawing_id}/place")
 
@@ -2400,6 +2402,7 @@ class TestSchemaFallback(unittest.TestCase):
 
         for row in rooms_table.rows:
             row["height"] = 3.0
+            row["type"] = "office"
 
         place_resp = self.client.post(f"/api/v1/drawings/{drawing_id}/place")
         self.assertEqual(place_resp.status_code, 200, place_resp.text)

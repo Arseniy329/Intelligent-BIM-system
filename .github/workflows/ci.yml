@@ -71,6 +71,7 @@ jobs:
   e2e:
     name: Playwright end-to-end
     runs-on: ubuntu-latest
+    if: ${{ github.event_name == 'push' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v5

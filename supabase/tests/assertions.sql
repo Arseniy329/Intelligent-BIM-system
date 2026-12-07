@@ -540,3 +540,30 @@ begin
 end
 $$;
 rollback;
+
+-- ── BIM-221: правила теплових сповіщувачів за типом приміщення (кухня) ───────
+do $$
+declare
+  n integer;
+begin
+  select count(*) into n from public.rules
+  where rule_id in (
+    'KITCHEN_HEAT_GRID_H_3_5', 'KITCHEN_HEAT_WALL_H_3_5',
+    'KITCHEN_HEAT_GRID_H_3_5_6', 'KITCHEN_HEAT_WALL_H_3_5_6')
+    and device_type = 'heat_detector'
+    and room_types @> array['kitchen']
+    and verification_status = 'needs_review';
+  if n <> 4 then
+    raise exception 'expected 4 needs_review kitchen heat rules, found %', n;
+  end if;
+  if not exists (
+    select 1 from public.rules
+    where rule_id = 'KITCHEN_HEAT_GRID_H_3_5'
+      and device_type = 'heat_detector'
+      and value_kind = 'max_grid_spacing_m'
+      and room_types @> array['kitchen']
+  ) then
+    raise exception 'kitchen must have a heat-detector grid rule';
+  end if;
+end
+$$;

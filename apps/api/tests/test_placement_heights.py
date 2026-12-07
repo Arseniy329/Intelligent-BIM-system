@@ -19,6 +19,7 @@ from src.modules.placement.service import (  # noqa: E402
     REASON_BAD_OUTLINE,
     REASON_NO_HEIGHT,
     REASON_PLACEMENT_FAILED,
+    REASON_ROOM_TYPE_UNKNOWN,
     REASON_ZONE_OUTSIDE_ROOM,
     SCOPE_REMAINDER,
     SCOPE_ROOM,
@@ -26,7 +27,9 @@ from src.modules.placement.service import (  # noqa: E402
     RuleRecord,
     build_placement_targets,
     describe_outcome,
+    detector_device_type_for_room,
     effective_grid_step_m,
+    place_detector_targets,
     place_devices_from_rule,
     place_targets,
     resolve_rule_for_height,
@@ -690,6 +693,114 @@ class TestSounderPlacement(unittest.TestCase):
         room = self._room("r", "office")
         room["height"] = None
         (outcome,) = self._place([room], SOUNDER_RULES)
+        self.assertEqual(outcome.status, INSUFFICIENT_DATA)
+        self.assertEqual(outcome.reason, REASON_NO_HEIGHT)
+
+
+def smoke_grid_rule(room_types: list[str] | None = None) -> dict[str, Any]:
+    return {
+        "id": "uuid-smoke",
+        "rule_id": "SMOKE_GRID_HEIGHT_3_5",
+        "name": "smoke",
+        "device_type": "smoke_detector",
+        "value_kind": "max_grid_spacing_m",
+        "room_types": room_types or [],
+        "min_height_m": None,
+        "max_height_m": 3.5,
+        "value": 9.0,
+        "conditions": {"max_protected_area_m2": 80},
+        "verification_status": "verified",
+    }
+
+
+def kitchen_heat_rule() -> dict[str, Any]:
+    return {
+        "id": "uuid-kitchen-heat",
+        "rule_id": "KITCHEN_HEAT_GRID_H_3_5",
+        "name": "kitchen heat",
+        "device_type": "heat_detector",
+        "value_kind": "max_grid_spacing_m",
+        "room_types": ["kitchen"],
+        "min_height_m": None,
+        "max_height_m": 3.5,
+        "value": 5.0,
+        "conditions": {"max_protected_area_m2": 25},
+        "verification_status": "needs_review",
+    }
+
+
+class TestRoomTypeDetectorPlacement(unittest.TestCase):
+    """BIM-221: тип детектора й правило — за типом приміщення."""
+
+    RULES = [smoke_grid_rule(), kitchen_heat_rule()]
+
+    def _room(self, room_id: str, room_type: str | None) -> dict[str, Any]:
+        room = room_row(room_id, 3.0)
+        room["type"] = room_type
+        return room
+
+    def _place(
+        self, rooms: list[dict[str, Any]], rules: list[dict[str, Any]] | None = None
+    ) -> list[Any]:
+        return place_detector_targets(
+            build_placement_targets(rooms, []),
+            rules if rules is not None else self.RULES,
+            unit_scale_m=SCALE_MM,
+        )
+
+    def test_detector_type_is_smoke_by_default_and_heat_for_kitchen(self) -> None:
+        self.assertEqual(
+            detector_device_type_for_room(self.RULES, "office"), "smoke_detector"
+        )
+        self.assertEqual(
+            detector_device_type_for_room(self.RULES, "kitchen"), "heat_detector"
+        )
+        # Невідомий тип не перемикає на тепловий (і взагалі не розміщується).
+        self.assertEqual(
+            detector_device_type_for_room(self.RULES, "unknown"), "smoke_detector"
+        )
+
+    def test_each_room_gets_the_rule_of_its_type(self) -> None:
+        # Критерій приймання №1 і №2: однакові площа/висота, різний тип → різні
+        # правило, тип приладу й значення.
+        office, kitchen = self._place(
+            [self._room("o", "office"), self._room("k", "kitchen")]
+        )
+
+        self.assertEqual(office.status, PLACED)
+        self.assertEqual(office.rule.device_type, "smoke_detector")
+        self.assertEqual(office.rule.rule_id, "SMOKE_GRID_HEIGHT_3_5")
+
+        self.assertEqual(kitchen.status, PLACED)
+        self.assertEqual(kitchen.rule.device_type, "heat_detector")
+        self.assertEqual(kitchen.rule.rule_id, "KITCHEN_HEAT_GRID_H_3_5")
+        # Різні значення → різна кількість приладів у приміщенні тієї ж площі.
+        self.assertNotEqual(len(office.devices), len(kitchen.devices))
+
+    def test_unknown_room_type_is_insufficient_data(self) -> None:
+        # Критерій приймання №3: тип не задано → «недостатньо даних», без приладів.
+        for room_type in ("unknown", None, ""):
+            (outcome,) = self._place([self._room("r", room_type)])
+            self.assertEqual(outcome.status, INSUFFICIENT_DATA, room_type)
+            self.assertEqual(outcome.devices, [])
+            self.assertEqual(outcome.reason, REASON_ROOM_TYPE_UNKNOWN)
+
+    def test_known_type_without_a_specific_rule_uses_the_general_rule(self) -> None:
+        # Тип відомий, окремого правила немає → загальне правило 1 (димовий).
+        (outcome,) = self._place([self._room("c", "corridor")])
+
+        self.assertEqual(outcome.status, PLACED)
+        self.assertEqual(outcome.rule.device_type, "smoke_detector")
+        self.assertEqual(outcome.rule.rule_id, "SMOKE_GRID_HEIGHT_3_5")
+
+    def test_kitchen_rule_is_preliminary_needs_review(self) -> None:
+        (kitchen,) = self._place([self._room("k", "kitchen")])
+        self.assertEqual(kitchen.rule.status, "needs_review")
+
+    def test_a_room_without_height_is_still_insufficient_data(self) -> None:
+        room = self._room("o", "office")
+        room["height"] = None
+        (outcome,) = self._place([room])
         self.assertEqual(outcome.status, INSUFFICIENT_DATA)
         self.assertEqual(outcome.reason, REASON_NO_HEIGHT)
 
