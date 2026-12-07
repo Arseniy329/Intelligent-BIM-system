@@ -167,6 +167,7 @@ export function EngineeringReport({
                   <th className={styles.num}>Теплові сповіщувачі</th>
                   <th className={styles.num}>Оповіщувачі</th>
                   <th className={styles.num}>Ручні сповіщувачі</th>
+                  <th className={styles.num}>ПКП (попередньо)</th>
                   <th className={styles.num}>Усього</th>
                 </tr>
               </thead>
@@ -195,6 +196,7 @@ export function EngineeringReport({
                     <td className={styles.num}>
                       {room.deviceCounts.manual_call_point}
                     </td>
+                    <td className={styles.num}>{room.deviceCounts.facp}</td>
                     <td className={styles.num}>
                       <strong>{room.deviceCounts.total}</strong>
                     </td>
@@ -225,6 +227,9 @@ export function EngineeringReport({
                       {data.unassignedDevices.manual_call_point}
                     </td>
                     <td className={styles.num}>
+                      {data.unassignedDevices.facp}
+                    </td>
+                    <td className={styles.num}>
                       <strong>{data.unassignedDevices.total}</strong>
                     </td>
                   </tr>
@@ -248,6 +253,7 @@ export function EngineeringReport({
                   <td className={styles.num}>
                     {data.totalDevices.manual_call_point}
                   </td>
+                  <td className={styles.num}>{data.totalDevices.facp}</td>
                   <td className={styles.num}>{data.totalDevices.total}</td>
                 </tr>
               </tfoot>

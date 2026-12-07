@@ -287,6 +287,7 @@ describe("buildEngineeringReportData & generateReportHtml", () => {
         heat_detector: 0,
         sounder: 1,
         manual_call_point: 0,
+        facp: 0,
         total: 3,
       },
     });
@@ -300,6 +301,7 @@ describe("buildEngineeringReportData & generateReportHtml", () => {
         heat_detector: 1,
         sounder: 0,
         manual_call_point: 0,
+        facp: 0,
         total: 1,
       },
     });
@@ -308,6 +310,7 @@ describe("buildEngineeringReportData & generateReportHtml", () => {
       heat_detector: 0,
       sounder: 0,
       manual_call_point: 1,
+      facp: 0,
       total: 1,
     });
     expect(data.totalDevices).toEqual({
@@ -315,8 +318,48 @@ describe("buildEngineeringReportData & generateReportHtml", () => {
       heat_detector: 1,
       sounder: 1,
       manual_call_point: 1,
+      facp: 0,
       total: 5,
     });
+  });
+
+  it("counts facp devices in report rooms, unassigned devices, totals, and HTML", () => {
+    const facpAssigned = {
+      id: "dev-facp-1",
+      drawingId: sampleResult.drawing.id,
+      roomId: "room-1",
+      type: "facp" as const,
+      position: { x: 100, y: 100 },
+      layer: "SYS_FIRE_FACP",
+      ruleId: null,
+    };
+    const facpUnassigned = {
+      id: "dev-facp-2",
+      drawingId: sampleResult.drawing.id,
+      roomId: null,
+      type: "facp" as const,
+      position: { x: 500, y: 500 },
+      layer: "SYS_FIRE_FACP",
+      ruleId: null,
+    };
+    const data = buildEngineeringReportData({
+      drawing: sampleResult.drawing,
+      rooms: sampleResult.rooms,
+      devices: [...sampleResult.devices, facpAssigned, facpUnassigned],
+      findings: sampleFindings,
+      rules: sampleRules,
+      generatedAt: new Date("2026-11-28T12:00:00Z"),
+    });
+
+    expect(data.rooms[0].deviceCounts.facp).toBe(1);
+    expect(data.rooms[0].deviceCounts.total).toBe(4);
+    expect(data.unassignedDevices.facp).toBe(1);
+    expect(data.totalDevices.facp).toBe(2);
+    expect(data.totalDevices.total).toBe(7);
+
+    const html = generateReportHtml(data);
+    expect(html).toContain("ПКП (попередньо)");
+    expect(html).toContain("ПКП: 2");
   });
 
   it("never exposes unverified/fabricated clause numbers when needs_verification is set (AC 10-12)", () => {

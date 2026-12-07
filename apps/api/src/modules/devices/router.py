@@ -182,6 +182,7 @@ async def update_device(
     values: dict[str, Any] = {}
     if payload.type is not None:
         values["type"] = payload.type.value
+        values["layer"] = device_layer(payload.type.value)
     if payload.position is not None:
         values["x"] = payload.position.x
         values["y"] = payload.position.y
