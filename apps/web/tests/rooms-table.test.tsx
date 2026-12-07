@@ -2,7 +2,7 @@
 import "@testing-library/jest-dom/vitest";
 import { describe, expect, it, vi, afterEach } from "vitest";
 import React from "react";
-import { render, screen, cleanup, fireEvent } from "@testing-library/react";
+import { render, screen, cleanup, fireEvent, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 import { RoomsTable } from "@/components/rooms/rooms-table";
@@ -405,5 +405,89 @@ describe("DrawingDetail - 4 Top-level Tabs Integration", () => {
     fireEvent.click(confirmAllButton);
 
     expect(onConfirmAllRooms).toHaveBeenCalledTimes(1);
+  });
+
+  it("DR-03: distinguishes error state from empty state in RoomsTable and DrawingDetail", async () => {
+    renderWithClient(
+      <RoomsTable
+        rooms={[]}
+        roomTypes={DEFAULT_ROOM_TYPES}
+        hasError
+        errorMessage="Не вдалося прочитати DXF."
+      />
+    );
+
+    const roomsView = screen.getByText("Не вдалося отримати приміщення").closest('[data-slot="rooms-view"]') as HTMLElement;
+    expect(within(roomsView).getByText("Не вдалося отримати приміщення")).toBeInTheDocument();
+    expect(within(roomsView).getByText("Не вдалося прочитати DXF.")).toBeInTheDocument();
+    expect(within(roomsView).getAllByText("Немає даних")).toHaveLength(2);
+    expect(within(roomsView).queryByText("Приміщень не знайдено.")).not.toBeInTheDocument();
+    expect(within(roomsView).queryByText(/0 приміщень/)).not.toBeInTheDocument();
+    expect(within(roomsView).queryByText("Всього 0")).not.toBeInTheDocument();
+
+    cleanup();
+
+    // Processed empty rooms list still renders "Приміщень не знайдено."
+    renderWithClient(<RoomsTable rooms={[]} roomTypes={DEFAULT_ROOM_TYPES} />);
+    expect(screen.getByText("Приміщень не знайдено.")).toBeInTheDocument();
+    expect(screen.queryByText("Не вдалося отримати приміщення")).not.toBeInTheDocument();
+
+    cleanup();
+
+    // DrawingDetail integration with failed drawing status
+    const failedDrawing = {
+      ...result,
+      drawing: {
+        ...result.drawing,
+        status: "error" as const,
+        errorMessage: "CADParsingError",
+      },
+      rooms: [],
+      devices: [],
+      downloadUrl: null,
+      downloadUrlExpiresAt: null,
+    };
+    renderWithClient(
+      <DrawingDetail
+        id={failedDrawing.drawing.id}
+        api={{
+          getDrawing: vi.fn().mockResolvedValue(failedDrawing),
+          processDrawing: vi.fn(),
+        }}
+        initialTab="rooms"
+      />
+    );
+
+    expect(
+      await screen.findByText("Не вдалося отримати приміщення"),
+    ).toBeInTheDocument();
+    expect(screen.getAllByText("Немає даних").length).toBeGreaterThanOrEqual(2);
+    expect(screen.queryByText("Приміщень не знайдено.")).not.toBeInTheDocument();
+    expect(screen.queryByText(/0 приміщень/)).not.toBeInTheDocument();
+
+    cleanup();
+
+    // When hasError is true AND saved rooms exist, rooms remain visible instead of an empty error state
+    const savedRoom: Room = {
+      id: "saved-1",
+      number: "101",
+      name: "Кабінет директора",
+      roomType: "office",
+      height: 3.0,
+      area: 24.5,
+      source: "auto",
+      isConfirmed: true,
+    };
+    renderWithClient(
+      <RoomsTable
+        rooms={[savedRoom]}
+        roomTypes={DEFAULT_ROOM_TYPES}
+        hasError
+        errorMessage="Помилка повторної обробки"
+      />
+    );
+    expect(screen.getByText("101 · Кабінет директора")).toBeInTheDocument();
+    expect(screen.getByText("1 приміщення · 0 не підтверджено · 0 з неповними даними")).toBeInTheDocument();
+    expect(screen.queryByText("Не вдалося отримати приміщення")).not.toBeInTheDocument();
   });
 });

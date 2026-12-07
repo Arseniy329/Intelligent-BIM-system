@@ -163,3 +163,99 @@ it("does not place or report success for an empty room result", async () => {
   expect(screen.getByRole("button", { name: "Розмістити" })).toBeDisabled();
   expect(screen.getByRole("button", { name: "Завантажити DXF результату" })).toBeDisabled();
 });
+
+it("DR-05: shows explicit «Повторити обробку» and «Замінити файл» recovery on failed drawing, retries process, handles retry errors, and invalidates cache", async () => {
+  current = {
+    ...rooms,
+    drawing: {
+      ...rooms.drawing,
+      status: "error",
+      errorMessage: "CADParsingError",
+    },
+    rooms: [],
+    devices: [],
+  };
+  let processAttempt = 0;
+  let resolveSecondRetry!: (value: Response) => void;
+  fetchMock.mockImplementation(async (input: URL | string, init?: RequestInit) => {
+    const url = new URL(String(input));
+    calls.push(`${init?.method ?? "GET"} ${url.pathname}`);
+    if (url.pathname.endsWith("/findings")) return Response.json([]);
+    if (url.pathname.endsWith("/process")) {
+      processAttempt += 1;
+      if (processAttempt === 1) {
+        return Response.json({ detail: "Temporary backend error" }, { status: 500 });
+      }
+      return new Promise<Response>((resolve) => {
+        resolveSecondRetry = resolve;
+      });
+    }
+    return Response.json(current);
+  });
+
+  mount();
+
+  const retryButton = await screen.findByRole("button", { name: "Повторити обробку" });
+  expect(screen.getByText(/Не вдалося прочитати DXF/)).toBeInTheDocument();
+  expect(screen.getByText(/«Замінити файл»/)).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "Замінити файл" })).toHaveAttribute("href", "/upload");
+  expect(screen.getByRole("link", { name: "Завантажити новий файл" })).toHaveAttribute("href", "/upload");
+
+  // First retry fails with 500 -> shows error alert and invalidates detail query
+  fireEvent.click(retryButton);
+  await screen.findByText(/Сервер не зміг виконати запит/);
+  await waitFor(() =>
+    expect(calls.filter((c) => c === `GET /api/v1/drawings/${id}`).length).toBeGreaterThanOrEqual(2),
+  );
+
+  // Second retry shows pending state, then succeeds and refreshes rooms
+  fireEvent.click(screen.getByRole("button", { name: "Повторити обробку" }));
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "Повторна обробка…" })).toBeDisabled(),
+  );
+  current = rooms;
+  await act(async () => {
+    resolveSecondRetry(Response.json({ drawing_id: id, status: "processing" }));
+  });
+
+  await screen.findByText("Приміщень: 1 · Сповіщувачів: 0");
+  expect(screen.queryByRole("button", { name: "Повторити обробку" })).not.toBeInTheDocument();
+});
+
+it("DR-05 regression: requires reprocessing confirmation when failed drawing has saved rooms", async () => {
+  current = {
+    ...rooms,
+    drawing: {
+      ...rooms.drawing,
+      status: "error",
+      errorMessage: "CADParsingError",
+    },
+  };
+  mount();
+
+  const retryButton = await screen.findByRole("button", { name: "Повторити обробку" });
+  expect(screen.getByText("Приміщень: 1 · Сповіщувачів: 0")).toBeInTheDocument();
+
+  // Clicking «Повторити обробку» must open the confirmation dialog without sending POST /process
+  fireEvent.click(retryButton);
+  expect(screen.getByRole("group", { name: "Повторна обробка" })).toBeInTheDocument();
+  expect(screen.getByText(/Повторна обробка перезапише приміщення/)).toBeInTheDocument();
+  expect(calls.filter((c) => c.startsWith("POST"))).toHaveLength(0);
+
+  // Cancelling must send zero POST /process requests
+  fireEvent.click(screen.getByRole("button", { name: "Скасувати" }));
+  expect(screen.queryByRole("group", { name: "Повторна обробка" })).not.toBeInTheDocument();
+  expect(calls.filter((c) => c.startsWith("POST"))).toHaveLength(0);
+
+  // Re-open and confirm -> sends exactly one POST /process request
+  fireEvent.click(screen.getByRole("button", { name: "Повторити обробку" }));
+  current = rooms;
+  fireEvent.click(screen.getByRole("button", { name: "Підтвердити повторну обробку" }));
+
+  await waitFor(() =>
+    expect(calls.filter((c) => c === `POST /api/v1/drawings/${id}/process`)).toHaveLength(1),
+  );
+  await waitFor(() =>
+    expect(screen.queryByRole("button", { name: "Повторити обробку" })).not.toBeInTheDocument(),
+  );
+});

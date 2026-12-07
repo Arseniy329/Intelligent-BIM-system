@@ -905,4 +905,87 @@ describe("BIM-79 blocker: unavailable or pending audit never reports zero violat
     expect(routeHtml).not.toMatch(/Порушень[\s\S]*не виявлено/i);
     expect(fetchFindings).not.toHaveBeenCalled();
   });
+
+  it("DR-04: failed drawing renders «Аудит не виконано», «Немає даних» in unavailable cards, and incomplete-report markers in print DOM and HTML", async () => {
+    const { createdBlobs } = setupDownloadCapture();
+    const failedResult: DrawingResult = {
+      ...sampleResult,
+      drawing: {
+        ...sampleResult.drawing,
+        status: "error",
+        errorMessage: "CADParsingError",
+      },
+      rooms: [],
+      devices: [],
+      downloadUrl: null,
+      downloadUrlExpiresAt: null,
+    };
+
+    const reportModel = buildEngineeringReportData({
+      drawing: failedResult.drawing,
+      rooms: failedResult.rooms,
+      devices: failedResult.devices,
+      findings: [],
+      auditError: "Не вдалося прочитати DXF. Перевірте формат і вміст файла.",
+    });
+
+    expect(reportModel.auditStatus).toBe("failed");
+    const failedHtml = generateReportHtml(reportModel);
+    expect(failedHtml).toContain("Неповний звіт: аудит не виконано");
+    expect(failedHtml).toContain("Аудит не виконано");
+    expect(failedHtml).toContain("Немає даних");
+    expect(failedHtml).not.toContain("Очікується завершення аудиту");
+    expect(failedHtml).not.toMatch(/Порушень[\s\S]*не виявлено/i);
+
+    const api = {
+      getDrawing: vi.fn(async () => failedResult),
+      processDrawing: vi.fn(async () => failedResult),
+    };
+
+    const detailView = render(<DrawingDetail id={drawingId} api={api} />, {
+      wrapper: createWrapper(),
+    });
+
+    fireEvent.click(await screen.findByRole("tab", { name: "Звіт" }));
+    const tabWarning = await screen.findByText("Неповний звіт: аудит не виконано");
+    expect(tabWarning).toBeVisible();
+    expect(tabWarning.closest("[data-print-hide]")).toBeNull();
+    expect(screen.getByText("Аудит не виконано")).toBeVisible();
+    expect(screen.getAllByText("Немає даних")).toHaveLength(4);
+    expect(
+      screen.getByText("Не вдалося отримати приміщення через помилку обробки креслення."),
+    ).toBeVisible();
+    expect(screen.queryByText(/Очікується завершення аудиту/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Порушень.*не виявлено/i)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Завантажити HTML-звіт" }));
+    const tabHtml = await createdBlobs[0].text();
+    expect(tabHtml).toContain("Неповний звіт: аудит не виконано");
+    expect(tabHtml).toContain("Аудит не виконано");
+    expect(tabHtml).toContain("Немає даних");
+    expect(tabHtml).not.toContain("Очікується завершення аудиту");
+
+    detailView.unmount();
+    cleanup();
+    createdBlobs.length = 0;
+
+    render(<DrawingReportRoute id={drawingId} api={api} />, {
+      wrapper: createWrapper(),
+    });
+
+    const routeWarning = await screen.findByText("Неповний звіт: аудит не виконано");
+    expect(routeWarning).toBeVisible();
+    expect(routeWarning.closest("[data-print-hide]")).toBeNull();
+    expect(screen.getByText("Аудит не виконано")).toBeVisible();
+    expect(screen.getAllByText("Немає даних")).toHaveLength(4);
+    expect(screen.queryByText(/Очікується завершення аудиту/)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Завантажити HTML-звіт" }));
+    const routeHtml = await createdBlobs[0].text();
+    expect(routeHtml).toContain("Неповний звіт: аудит не виконано");
+    expect(routeHtml).toContain("Аудит не виконано");
+    expect(routeHtml).toContain("Немає даних");
+    expect(routeHtml).not.toContain("Очікується завершення аудиту");
+    expect(fetchFindings).not.toHaveBeenCalled();
+  });
 });
