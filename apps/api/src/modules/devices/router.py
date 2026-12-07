@@ -18,6 +18,7 @@ from src.contracts.generated import (
 )
 from src.core.auth import CurrentUser, get_current_user
 from src.infrastructure.supabase import get_supabase_client
+from src.modules.cad.writer import device_layer
 from src.modules.drawings.access import first_row, get_drawing_for_user
 from src.modules.drawings.service import generate_and_upload_result_dxf
 from src.modules.findings.service import sync_findings_after_mutation
@@ -145,7 +146,7 @@ async def create_device(
         "room_id": str(payload.roomId) if payload.roomId else None,
         "rule_id": None,
         "type": payload.type.value,
-        "layer": DEVICE_LAYER,
+        "layer": device_layer(payload.type.value),
         "x": payload.position.x,
         "y": payload.position.y,
     }
@@ -181,6 +182,7 @@ async def update_device(
     values: dict[str, Any] = {}
     if payload.type is not None:
         values["type"] = payload.type.value
+        values["layer"] = device_layer(payload.type.value)
     if payload.position is not None:
         values["x"] = payload.position.x
         values["y"] = payload.position.y

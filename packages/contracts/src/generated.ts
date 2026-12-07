@@ -152,7 +152,7 @@ export interface Device {
    * Ідентифікатор кімнати або null для коридорів і нерозпізнаних зон
    */
   roomId: string | null;
-  type: "smoke_detector" | "heat_detector" | "sounder" | "manual_call_point";
+  type: "smoke_detector" | "heat_detector" | "sounder" | "manual_call_point" | "facp";
   position: Point;
   layer: string;
   /**
@@ -161,10 +161,10 @@ export interface Device {
   ruleId?: string | null;
 }
 /**
- * Тіло POST /drawings/{id}/devices — пристрій, доданий вручну. Шар завжди SYS_FIRE_SENSORS. roomId — приміщення того самого креслення або null.
+ * Тіло POST /drawings/{id}/devices — пристрій, доданий вручну. Шар визначається типом пристрою (наприклад, SYS_FIRE_SENSORS для димових/теплових, SYS_FIRE_FACP для ПКП). roomId — приміщення того самого креслення або null.
  */
 export interface DeviceCreateRequest {
-  type: "smoke_detector" | "heat_detector" | "sounder" | "manual_call_point";
+  type: "smoke_detector" | "heat_detector" | "sounder" | "manual_call_point" | "facp";
   position: Point;
   roomId?: string | null;
 }
@@ -172,7 +172,7 @@ export interface DeviceCreateRequest {
  * Тіло PATCH /devices/{id}. Потрібне хоча б одне поле. roomId: null відв'язує пристрій від приміщення.
  */
 export interface DeviceUpdateRequest {
-  type?: "smoke_detector" | "heat_detector" | "sounder" | "manual_call_point";
+  type?: "smoke_detector" | "heat_detector" | "sounder" | "manual_call_point" | "facp";
   position?: Point;
   roomId?: string | null;
 }
@@ -230,7 +230,7 @@ export interface Rule {
   id: string;
   ruleId: string;
   name: string;
-  deviceType: "smoke_detector" | "heat_detector" | "sounder" | "manual_call_point";
+  deviceType: "smoke_detector" | "heat_detector" | "sounder" | "manual_call_point" | "facp";
   roomTypes: string[];
   minHeightM: number | null;
   maxHeightM: number | null;

@@ -39,6 +39,24 @@ describe("JSON contract examples", () => {
     for (const ruleId of [null, "rule-1"]) expect(validateDefinition("Device", { ...device, ruleId })).toBe(true);
     for (const ruleId of ["", 12, {}]) expect(validateDefinition("Device", { ...device, ruleId })).toBe(false);
   });
+  it("accepts facp (ПКП) as a valid device type in device and rule contracts (BIM-239)", () => {
+    const device = readExample("drawing-result.json").devices[0];
+    expect(validateDefinition("Device", { ...device, type: "facp", layer: "SYS_FIRE_FACP", ruleId: null })).toBe(true);
+    expect(
+      validateDefinition("DeviceCreateRequest", {
+        type: "facp",
+        position: { x: 1200, y: 800 },
+        roomId: null,
+      }),
+    ).toBe(true);
+    expect(
+      validateDefinition("DeviceUpdateRequest", {
+        type: "facp",
+        position: { x: 1500, y: 900 },
+      }),
+    ).toBe(true);
+  });
+
   it("supports room results before placement with a separate expiring source link", () => {
     const result = readExample("drawing-result.json");
     result.drawing.status = "processing";

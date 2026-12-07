@@ -5,7 +5,14 @@ import type { Rule } from "@/lib/api/rules";
 import { deviceRuleState } from "@/lib/drawing/device-rule-status";
 import styles from "./drawing-viewer.module.css";
 
-const labels: Record<Device["type"], string> = { smoke_detector: "Димовий", heat_detector: "Тепловий", manual_call_point: "Ручний", sounder: "Оповіщувач" };
+const labels: Record<Device["type"], string> = {
+  smoke_detector: "Димовий",
+  heat_detector: "Тепловий",
+  manual_call_point: "Ручний",
+  sounder: "Оповіщувач",
+  // Попередня назва для ПКП (не перевірено за ДСТУ; очікує BIM-107 / BIM-88).
+  facp: "ПКП (попередньо)",
+};
 export function DeviceLegend({ devices = [], rules = [] }: { devices?: Device[]; rules?: Rule[] }) {
   const states = devices.map(device => deviceRuleState(device, rules));
   return <aside aria-label="Легенда приладів" className={styles.deviceLegend}>

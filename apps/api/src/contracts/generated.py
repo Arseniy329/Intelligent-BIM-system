@@ -153,6 +153,7 @@ class Type(Enum):
     heat_detector = "heat_detector"
     sounder = "sounder"
     manual_call_point = "manual_call_point"
+    facp = "facp"
 
 
 class Device(BaseModel):
@@ -278,6 +279,7 @@ class DeviceType(Enum):
     heat_detector = "heat_detector"
     sounder = "sounder"
     manual_call_point = "manual_call_point"
+    facp = "facp"
 
 
 class ValueKind(Enum):

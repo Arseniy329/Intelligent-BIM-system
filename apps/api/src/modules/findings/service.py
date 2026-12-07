@@ -63,6 +63,7 @@ _DEVICE_TYPE_LABELS_UK: dict[str, str] = {
     "heat_detector": "теплових сповіщувачів",
     "sounder": "пожежних оповіщувачів",
     "manual_call_point": "ручних сповіщувачів",
+    "facp": "приймально-контрольних приладів (ПКП)",
 }
 
 

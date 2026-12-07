@@ -161,6 +161,42 @@ class TestDevicesApi(unittest.TestCase):
         self.assertIsNone(response.json()["roomId"])
         self.assertIsNone(self.devices_table.inserts[-1]["room_id"])
 
+    def test_create_move_and_delete_facp_device(self) -> None:
+        """BIM-239: manual POST, PATCH, and DELETE lifecycle for ПКП (facp)."""
+        create_resp = self.client.post(
+            f"/api/v1/drawings/{self.drawing_id}/devices",
+            json={
+                "type": "facp",
+                "position": {"x": 500, "y": 750},
+                "roomId": self.room_id,
+            },
+        )
+        self.assertEqual(create_resp.status_code, 201, create_resp.text)
+        created = create_resp.json()
+        self.assertEqual(created["type"], "facp")
+        self.assertEqual(created["layer"], "SYS_FIRE_FACP")
+        self.assertEqual(created["position"], {"x": 500.0, "y": 750.0})
+        self.assertEqual(created["roomId"], self.room_id)
+        self.assertIsNone(created["ruleId"])
+        self.assert_regenerated_once()
+
+        facp_id = created["id"]
+        patch_resp = self.client.patch(
+            f"/api/v1/devices/{facp_id}",
+            json={"position": {"x": 1250.5, "y": 900.25}, "roomId": None},
+        )
+        self.assertEqual(patch_resp.status_code, 200, patch_resp.text)
+        patched = patch_resp.json()
+        self.assertEqual(patched["type"], "facp")
+        self.assertEqual(patched["position"], {"x": 1250.5, "y": 900.25})
+        self.assertIsNone(patched["roomId"])
+        self.assertEqual(self.regenerate.call_count, 2)
+
+        delete_resp = self.client.delete(f"/api/v1/devices/{facp_id}")
+        self.assertEqual(delete_resp.status_code, 204, delete_resp.text)
+        self.assertFalse(any(row["id"] == facp_id for row in self.devices_table.rows))
+        self.assertEqual(self.regenerate.call_count, 3)
+
     def test_create_device_rejects_invalid_input(self) -> None:
         cases: list[dict[str, Any]] = [
             {},
@@ -358,10 +394,18 @@ class TestDevicesApi(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()["type"], "manual_call_point")
+        self.assertEqual(response.json()["layer"], "SYS_FIRE_MCP")
         self.assertIsNone(response.json()["roomId"])
         self.assertEqual(
             self.devices_table.updates,
-            [{"type": "manual_call_point", "room_id": None, "rule_id": None}],
+            [
+                {
+                    "type": "manual_call_point",
+                    "layer": "SYS_FIRE_MCP",
+                    "room_id": None,
+                    "rule_id": None,
+                }
+            ],
         )
 
     def test_patch_device_rejects_invalid_input(self) -> None:
@@ -508,8 +552,15 @@ class TestDeviceEditsResultDxf(unittest.TestCase):
             for e in msp
             # BIM-75: ручні сповіщувачі — на власному шарі SYS_FIRE_MCP.
             # BIM-76: оповіщувачі — на власному шарі SYS_FIRE_SOUNDERS.
+            # BIM-239: ПКП — на власному шарі SYS_FIRE_FACP.
             if e.dxftype() == "INSERT"
-            and e.dxf.layer in {"SYS_FIRE_SENSORS", "SYS_FIRE_MCP", "SYS_FIRE_SOUNDERS"}
+            and e.dxf.layer
+            in {
+                "SYS_FIRE_SENSORS",
+                "SYS_FIRE_MCP",
+                "SYS_FIRE_SOUNDERS",
+                "SYS_FIRE_FACP",
+            }
         }
 
     def test_each_device_type_is_exported_with_its_own_block(self) -> None:
@@ -517,6 +568,7 @@ class TestDeviceEditsResultDxf(unittest.TestCase):
             "heat_detector": (2000.0, 1000.0),
             "manual_call_point": (3000.0, 1000.0),
             "sounder": (4000.0, 1000.0),
+            "facp": (4500.0, 1000.0),
         }
         for device_type, (x, y) in created.items():
             response = self.client.post(
@@ -525,7 +577,7 @@ class TestDeviceEditsResultDxf(unittest.TestCase):
             )
             self.assertEqual(response.status_code, 201, response.text)
 
-        self.assertEqual(len(self.uploads), 3)
+        self.assertEqual(len(self.uploads), 4)
         self.assertEqual(
             self.last_result_blocks(),
             {
@@ -533,8 +585,113 @@ class TestDeviceEditsResultDxf(unittest.TestCase):
                 (2000.0, 1000.0): "FIRE_DET_HEAT",
                 (3000.0, 1000.0): "FIRE_MCP",
                 (4000.0, 1000.0): "FIRE_SOUNDER",
+                (4500.0, 1000.0): "FIRE_FACP",
             },
         )
+
+    def test_facp_r12_dxf_export_uses_dedicated_layer_and_polyline_block(self) -> None:
+        """BIM-239: R12 DXF export writes FIRE_FACP on SYS_FIRE_FACP with POLYLINE."""
+        import io
+
+        r12_doc = ezdxf.new("R12")
+        r12_doc.modelspace().add_polyline2d(
+            [(0, 0), (5000, 0), (5000, 5000), (0, 5000)], close=True
+        )
+        r12_doc.saveas(str(self.source_dxf))
+
+        response = self.client.post(
+            f"/api/v1/drawings/{self.drawing_id}/devices",
+            json={"type": "facp", "position": {"x": 2500, "y": 1500}},
+        )
+        self.assertEqual(response.status_code, 201, response.text)
+
+        exported_bytes = self.uploads[-1]
+        out_doc = ezdxf.read(
+            io.StringIO(exported_bytes.decode("utf-8", errors="ignore"), newline=None)
+        )
+        self.assertEqual(out_doc.dxfversion, "AC1009")
+        self.assertIn("SYS_FIRE_FACP", out_doc.layers)
+
+        facp_inserts = [
+            e
+            for e in out_doc.modelspace()
+            if e.dxftype() == "INSERT" and e.dxf.layer == "SYS_FIRE_FACP"
+        ]
+        self.assertEqual(len(facp_inserts), 1)
+        self.assertEqual(facp_inserts[0].dxf.name, "FIRE_FACP")
+        self.assertEqual(
+            (facp_inserts[0].dxf.insert.x, facp_inserts[0].dxf.insert.y),
+            (2500.0, 1500.0),
+        )
+
+        block_entities = list(out_doc.blocks.get("FIRE_FACP"))
+        self.assertEqual([e for e in block_entities if e.dxftype() == "LWPOLYLINE"], [])
+        polylines = [e for e in block_entities if e.dxftype() == "POLYLINE"]
+        self.assertEqual(len(polylines), 1)
+        self.assertTrue(polylines[0].is_closed)
+
+    def test_patch_type_syncs_layer_in_response_db_and_exported_dxf(self) -> None:
+        """BIM-239 regression: PATCH type updates layer in response, DB, and DXF."""
+        import io
+
+        create_resp = self.client.post(
+            f"/api/v1/drawings/{self.drawing_id}/devices",
+            json={"type": "smoke_detector", "position": {"x": 2200, "y": 3300}},
+        )
+        self.assertEqual(create_resp.status_code, 201, create_resp.text)
+        created = create_resp.json()
+        self.assertEqual(created["layer"], "SYS_FIRE_SENSORS")
+        dev_id = created["id"]
+
+        to_facp = self.client.patch(
+            f"/api/v1/devices/{dev_id}",
+            json={"type": "facp"},
+        )
+        self.assertEqual(to_facp.status_code, 200, to_facp.text)
+        self.assertEqual(to_facp.json()["type"], "facp")
+        self.assertEqual(to_facp.json()["layer"], "SYS_FIRE_FACP")
+        stored_facp = next(
+            row for row in self.devices_table.rows if row["id"] == dev_id
+        )
+        self.assertEqual(stored_facp["layer"], "SYS_FIRE_FACP")
+
+        doc_after_facp = ezdxf.read(
+            io.StringIO(self.uploads[-1].decode("utf-8", errors="ignore"), newline=None)
+        )
+        facp_inserts = [
+            e
+            for e in doc_after_facp.modelspace()
+            if e.dxftype() == "INSERT"
+            and (e.dxf.insert.x, e.dxf.insert.y) == (2200.0, 3300.0)
+        ]
+        self.assertEqual(len(facp_inserts), 1)
+        self.assertEqual(facp_inserts[0].dxf.name, "FIRE_FACP")
+        self.assertEqual(facp_inserts[0].dxf.layer, "SYS_FIRE_FACP")
+
+        back_to_smoke = self.client.patch(
+            f"/api/v1/devices/{dev_id}",
+            json={"type": "smoke_detector"},
+        )
+        self.assertEqual(back_to_smoke.status_code, 200, back_to_smoke.text)
+        self.assertEqual(back_to_smoke.json()["type"], "smoke_detector")
+        self.assertEqual(back_to_smoke.json()["layer"], "SYS_FIRE_SENSORS")
+        stored_smoke = next(
+            row for row in self.devices_table.rows if row["id"] == dev_id
+        )
+        self.assertEqual(stored_smoke["layer"], "SYS_FIRE_SENSORS")
+
+        doc_after_smoke = ezdxf.read(
+            io.StringIO(self.uploads[-1].decode("utf-8", errors="ignore"), newline=None)
+        )
+        smoke_inserts = [
+            e
+            for e in doc_after_smoke.modelspace()
+            if e.dxftype() == "INSERT"
+            and (e.dxf.insert.x, e.dxf.insert.y) == (2200.0, 3300.0)
+        ]
+        self.assertEqual(len(smoke_inserts), 1)
+        self.assertEqual(smoke_inserts[0].dxf.name, "FIRE_DET_SMOKE")
+        self.assertEqual(smoke_inserts[0].dxf.layer, "SYS_FIRE_SENSORS")
 
     def test_changing_type_and_position_updates_the_exported_block(self) -> None:
         response = self.client.patch(

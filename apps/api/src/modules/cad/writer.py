@@ -15,19 +15,25 @@ MCP_LAYER_NAME = "SYS_FIRE_MCP"
 # BIM-76: оповіщувачі (sounder) — теж на окремому шарі, відмінному від шарів
 # сповіщувачів (критерій приймання: окремий шар, не SYS_FIRE_SENSORS).
 SOUNDER_LAYER_NAME = "SYS_FIRE_SOUNDERS"
+# BIM-239: приймально-контрольний прилад (ПКП / FACP) — на окремому шарі.
+FACP_LAYER_NAME = "SYS_FIRE_FACP"
 DEFAULT_DEVICE_TYPE = "smoke_detector"
 DEVICE_LAYERS: dict[str, str] = {
     "manual_call_point": MCP_LAYER_NAME,
     "sounder": SOUNDER_LAYER_NAME,
+    "facp": FACP_LAYER_NAME,
 }
 LAYER_COLORS: dict[str, int] = {
     LAYER_NAME: 1,
     MCP_LAYER_NAME: 5,
     SOUNDER_LAYER_NAME: 3,
+    FACP_LAYER_NAME: 6,
 }
 # Додаток XDATA: кожен прилад посилається на правило (rule_id з таблиці rules).
 RULE_XDATA_APPID = "BIM_FIRE"
 SYMBOL_HALF_SIZE = 150.0
+FACP_HALF_WIDTH = 225.0
+FACP_HALF_HEIGHT = 150.0
 TEXT_HEIGHT = 120.0
 
 
@@ -37,9 +43,14 @@ class DeviceSymbol(NamedTuple):
     # Closed outline in block coordinates; None draws a circle.
     outline: list[tuple[float, float]] | None
     label_y: float = 0.0
+    label_height: float = TEXT_HEIGHT
+    # Force 2D POLYLINE instead of LWPOLYLINE on all DXF versions (R12+ compatibility).
+    force_polyline2d: bool = False
 
 
 _S = SYMBOL_HALF_SIZE
+_FW = FACP_HALF_WIDTH
+_FH = FACP_HALF_HEIGHT
 
 # Shapes follow the web plan overlay (apps/web/components/drawing/device-symbol.tsx):
 # smoke = circle, heat = triangle, manual call point = square, sounder = diamond.
@@ -53,6 +64,16 @@ DEVICE_SYMBOLS: dict[str, DeviceSymbol] = {
     ),
     "sounder": DeviceSymbol(
         "FIRE_SOUNDER", "A", [(0.0, _S), (_S, 0.0), (0.0, -_S), (-_S, 0.0)]
+    ),
+    # Попередній символ ПКП (BIM-239): прямокутник із підписом "FACP";
+    # треба перевірити відповідність вимогам ДСТУ / BIM-107.
+    # Використовуємо POLYLINE (force_polyline2d=True) для сумісності з R12 (AC1009).
+    "facp": DeviceSymbol(
+        "FIRE_FACP",
+        "FACP",
+        [(-_FW, -_FH), (_FW, -_FH), (_FW, _FH), (-_FW, _FH)],
+        label_height=85.0,
+        force_polyline2d=True,
     ),
 }
 
@@ -114,13 +135,15 @@ def _ensure_block(doc: Drawing, device_type: str) -> str:
         block.add_circle(
             center=(0.0, 0.0), radius=SYMBOL_HALF_SIZE, dxfattribs={"layer": layer}
         )
+    elif symbol.force_polyline2d:
+        block.add_polyline2d(symbol.outline, close=True, dxfattribs={"layer": layer})
     else:
         add_compatible_polyline(
             block, symbol.outline, close=True, dxfattribs={"layer": layer}
         )
     block.add_text(
         symbol.label,
-        dxfattribs={"height": TEXT_HEIGHT, "layer": layer},
+        dxfattribs={"height": symbol.label_height, "layer": layer},
     ).set_placement((0.0, symbol.label_y), align=TextEntityAlignment.MIDDLE_CENTER)
     return symbol.block_name
 
@@ -141,9 +164,9 @@ def add_devices_to_dxf(
     """Add fire alarm devices to a DXF file.
 
     Automatic detectors go on layer SYS_FIRE_SENSORS, manual call points (BIM-75)
-    on layer SYS_FIRE_MCP, and sounders (BIM-76) on layer SYS_FIRE_SOUNDERS, so
-    sounders stay on a layer distinct from the detectors'. Each device type gets its
-    own block (see DEVICE_SYMBOLS); unknown types are drawn as smoke detectors.
+    on layer SYS_FIRE_MCP, sounders (BIM-76) on layer SYS_FIRE_SOUNDERS, and
+    fire alarm control panels (BIM-239) on layer SYS_FIRE_FACP. Each device type
+    gets its own block (see DEVICE_SYMBOLS); unknown types are drawn as smoke detectors.
     A device with a rule code carries it in XDATA (application BIM_FIRE:
     "rule_id", <code>), so the placement can be traced back to the rule.
 

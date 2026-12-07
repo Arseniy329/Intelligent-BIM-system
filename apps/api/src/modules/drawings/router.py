@@ -26,6 +26,7 @@ from src.infrastructure.supabase import get_supabase_client
 from src.modules.cad.exits import find_door_points, find_exit_points
 from src.modules.cad.parser import parse_dxf_rooms_with_scale, read_dxf_document
 from src.modules.cad.writer import MCP_LAYER_NAME, SOUNDER_LAYER_NAME
+from src.modules.drawings.access import all_rows
 from src.modules.drawings.schemas import (
     CreateDrawingRequest,
     CreateDrawingResponse,
@@ -695,7 +696,24 @@ async def place_drawing_devices(
                 for placed in call_points.devices
             )
 
-        supabase.table("devices").delete().eq("drawing_id", drawing_id).execute()
+        # BIM-239: ПКП (facp) додається лише вручну інженером, тому повторне
+        # авторозміщення замінює автоматично розраховані прилади, але зберігає ПКП.
+        supabase.table("devices").delete().eq("drawing_id", drawing_id).neq(
+            "type", "facp"
+        ).execute()
+
+        preserved_facp_resp = (
+            supabase.table("devices")
+            .select("*")
+            .eq("drawing_id", drawing_id)
+            .eq("type", "facp")
+            .execute()
+        )
+        preserved_facp_rows = [
+            row
+            for row in all_rows(preserved_facp_resp)
+            if str(row.get("type") or "") == "facp"
+        ]
 
         if new_device_rows:
             supabase.table("devices").insert(new_device_rows).execute()
@@ -744,7 +762,7 @@ async def place_drawing_devices(
                 drawing_id,
                 drawing_row={**drawing_data, "status": "processed"},
                 room_rows=[r for r in rooms_data if isinstance(r, dict)],
-                device_rows=new_device_rows,
+                device_rows=[*new_device_rows, *preserved_facp_rows],
                 rule_rows=rule_rows,
                 zone_rows=zone_rows,
                 exit_rows=exit_rows,

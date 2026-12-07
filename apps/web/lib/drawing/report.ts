@@ -18,6 +18,7 @@ export const DEVICE_TYPE_ORDER: readonly Device["type"][] = [
   "heat_detector",
   "sounder",
   "manual_call_point",
+  "facp",
 ];
 
 export const DEVICE_TYPE_REPORT_LABELS: Record<Device["type"], string> = {
@@ -25,6 +26,7 @@ export const DEVICE_TYPE_REPORT_LABELS: Record<Device["type"], string> = {
   heat_detector: "Теплові сповіщувачі",
   sounder: "Оповіщувачі",
   manual_call_point: "Ручні сповіщувачі",
+  facp: "ПКП (попередньо)",
 };
 
 const DRAWING_STATUS_LABELS: Record<DrawingStatus | DrawingDetailStatus, string> = {
@@ -65,6 +67,7 @@ export interface ReportDeviceCounts {
   heat_detector: number;
   sounder: number;
   manual_call_point: number;
+  facp: number;
   total: number;
 }
 
@@ -239,6 +242,7 @@ function emptyDeviceCounts(): ReportDeviceCounts {
     heat_detector: 0,
     sounder: 0,
     manual_call_point: 0,
+    facp: 0,
     total: 0,
   };
 }
@@ -652,7 +656,7 @@ export function buildReportSummaryCards(
       value: devicesUnavailable ? "Немає даних" : String(data.summary.deviceCount),
       sub: devicesUnavailable
         ? "Дані приладів недоступні"
-        : `Димових: ${data.totalDevices.smoke_detector} · Теплових: ${data.totalDevices.heat_detector} · Оповіщ.: ${data.totalDevices.sounder} · Ручних: ${data.totalDevices.manual_call_point}`,
+        : `Димових: ${data.totalDevices.smoke_detector} · Теплових: ${data.totalDevices.heat_detector} · Оповіщ.: ${data.totalDevices.sounder} · Ручних: ${data.totalDevices.manual_call_point} · ПКП: ${data.totalDevices.facp}`,
     },
     {
       id: "findings",
@@ -744,6 +748,7 @@ export function generateReportHtml(data: EngineeringReportData): string {
           <td class="num">${room.deviceCounts.heat_detector}</td>
           <td class="num">${room.deviceCounts.sounder}</td>
           <td class="num">${room.deviceCounts.manual_call_point}</td>
+          <td class="num">${room.deviceCounts.facp}</td>
           <td class="num"><strong>${room.deviceCounts.total}</strong></td>
         </tr>`,
     )
@@ -760,6 +765,7 @@ export function generateReportHtml(data: EngineeringReportData): string {
           <td class="num">${data.unassignedDevices.heat_detector}</td>
           <td class="num">${data.unassignedDevices.sounder}</td>
           <td class="num">${data.unassignedDevices.manual_call_point}</td>
+          <td class="num">${data.unassignedDevices.facp}</td>
           <td class="num"><strong>${data.unassignedDevices.total}</strong></td>
         </tr>`
       : "";
@@ -1277,6 +1283,7 @@ export function generateReportHtml(data: EngineeringReportData): string {
             <th class="num">Теплові сповіщувачі</th>
             <th class="num">Оповіщувачі</th>
             <th class="num">Ручні сповіщувачі</th>
+            <th class="num">ПКП (попередньо)</th>
             <th class="num">Усього</th>
           </tr>
         </thead>
@@ -1294,6 +1301,7 @@ export function generateReportHtml(data: EngineeringReportData): string {
             <td class="num">${data.totalDevices.heat_detector}</td>
             <td class="num">${data.totalDevices.sounder}</td>
             <td class="num">${data.totalDevices.manual_call_point}</td>
+            <td class="num">${data.totalDevices.facp}</td>
             <td class="num">${data.totalDevices.total}</td>
           </tr>
         </tfoot>

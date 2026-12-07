@@ -9,6 +9,7 @@ export const INITIAL_PLAN_LAYERS: PlanLayers = { rooms: true, labels: true, hidd
 const types: [Device["type"], string][] = [
   ["smoke_detector", "Сповіщувачі"], ["heat_detector", "Тепловий"],
   ["manual_call_point", "Ручний"], ["sounder", "Оповіщувач"],
+  ["facp", "ПКП"],
 ];
 
 export function PlanLayersPanel({ rooms, devices, value, onChange }: {
