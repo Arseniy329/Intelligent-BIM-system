@@ -39,6 +39,28 @@ async function clearServerRecoveryCookie(): Promise<void> {
   }
 }
 
+async function confirmRecoveryOnServer(payload?: {
+  tokenHash?: string;
+  type?: string;
+}): Promise<string | null> {
+  if (typeof fetch !== "function") return null;
+  try {
+    const response = await fetch("/auth/recovery/confirm", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: "same-origin",
+      body: payload ? JSON.stringify(payload) : undefined,
+    });
+    if (!response.ok) {
+      return null;
+    }
+    const data = (await response.json()) as { userId?: unknown };
+    return typeof data.userId === "string" && data.userId.length > 0 ? data.userId : null;
+  } catch {
+    return null;
+  }
+}
+
 export function ResetPasswordForm({
   initialError = null,
   verifiedRecoveryUserId = null,
@@ -96,11 +118,33 @@ export function ResetPasswordForm({
     let isActive = true;
     const supabase = createClient();
 
+    const tokenHash = searchParams.get("token_hash");
+    const type = searchParams.get("type");
+    const accessToken = hashParams.get("access_token");
+    const refreshToken = hashParams.get("refresh_token");
+    const hashType = hashParams.get("type");
+    const hasExplicitTokenParams =
+      Boolean(tokenHash && type === "recovery") ||
+      Boolean(accessToken && refreshToken && hashType === "recovery");
+
     const authSubscription = supabase.auth.onAuthStateChange?.((event, session) => {
-      if (!isActive) return;
+      if (!isActive || hasExplicitTokenParams) return;
       if (event === "PASSWORD_RECOVERY" && session?.user?.id) {
-        setConfirmedRecoveryUserId(session.user.id);
-        setRecoveryState((current) => (current === "success" ? current : "ready"));
+        void (async () => {
+          const confirmedUserId = await confirmRecoveryOnServer();
+          if (!isActive) return;
+
+          if (confirmedUserId && confirmedUserId === session.user.id) {
+            setConfirmedRecoveryUserId(confirmedUserId);
+            setRecoveryState((current) => (current === "success" ? current : "ready"));
+            return;
+          }
+
+          await clearServerRecoveryCookie();
+          if (!isActive) return;
+          setConfirmedRecoveryUserId(null);
+          setRecoveryState((current) => (current === "ready" ? current : "invalid"));
+        })();
       }
     });
 
@@ -113,19 +157,16 @@ export function ResetPasswordForm({
           return;
         }
 
-        const tokenHash = searchParams.get("token_hash");
-        const type = searchParams.get("type");
         if (tokenHash && type === "recovery") {
-          const { data, error } = await supabase.auth.verifyOtp({
-            token_hash: tokenHash,
+          const confirmedUserId = await confirmRecoveryOnServer({
+            tokenHash,
             type: "recovery",
           });
           if (!isActive) return;
 
-          const userId = data?.user?.id ?? data?.session?.user?.id;
-          if (!error && userId) {
+          if (confirmedUserId) {
             window.history.replaceState({}, "", window.location.pathname);
-            setConfirmedRecoveryUserId(userId);
+            setConfirmedRecoveryUserId(confirmedUserId);
             setRecoveryState("ready");
             return;
           }
@@ -136,9 +177,6 @@ export function ResetPasswordForm({
           return;
         }
 
-        const accessToken = hashParams.get("access_token");
-        const refreshToken = hashParams.get("refresh_token");
-        const hashType = hashParams.get("type");
         if (accessToken && refreshToken && hashType === "recovery") {
           const { data, error } = await supabase.auth.setSession({
             access_token: accessToken,
@@ -146,12 +184,17 @@ export function ResetPasswordForm({
           });
           if (!isActive) return;
 
-          const userId = data?.user?.id ?? data?.session?.user?.id;
-          if (!error && userId) {
-            window.history.replaceState({}, "", window.location.pathname);
-            setConfirmedRecoveryUserId(userId);
-            setRecoveryState("ready");
-            return;
+          const clientUserId = data?.user?.id ?? data?.session?.user?.id;
+          if (!error && clientUserId) {
+            const confirmedUserId = await confirmRecoveryOnServer();
+            if (!isActive) return;
+
+            if (confirmedUserId && confirmedUserId === clientUserId) {
+              window.history.replaceState({}, "", window.location.pathname);
+              setConfirmedRecoveryUserId(confirmedUserId);
+              setRecoveryState("ready");
+              return;
+            }
           }
 
           await clearServerRecoveryCookie();
@@ -205,9 +248,7 @@ export function ResetPasswordForm({
 
     if (!confirmedRecoveryUserId) {
       await clearServerRecoveryCookie();
-      setErrors({
-        form: "Сесія відновлення пароля не підтверджена. Запросіть нове посилання.",
-      });
+      setRecoveryState("invalid");
       return;
     }
 
@@ -215,47 +256,40 @@ export function ResetPasswordForm({
     setIsLoading(true);
 
     try {
-      const supabase = createClient();
-      const { data: userData, error: userError } = await supabase.auth.getUser();
-      const activeUserId = userData?.user?.id;
+      const response = await fetch("/auth/reset-password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({ password, confirmPassword }),
+      });
 
-      if (userError || !activeUserId || activeUserId !== confirmedRecoveryUserId) {
-        await clearServerRecoveryCookie();
-        setConfirmedRecoveryUserId(null);
+      let payload: { ok?: boolean; code?: string; error?: string } = {};
+      try {
+        payload = (await response.json()) as { ok?: boolean; code?: string; error?: string };
+      } catch {
+        payload = {};
+      }
+
+      if (!response.ok) {
+        if (response.status === 401 || payload.code === "invalid_recovery") {
+          setConfirmedRecoveryUserId(null);
+          setRecoveryState("invalid");
+          setIsLoading(false);
+          return;
+        }
+
         setErrors({
-          form: "Сесія відновлення не збігається з поточним користувачем або закінчилася. Запросіть нове посилання.",
+          form: payload.error ?? "Не вдалося оновити пароль. Спробуйте ще раз.",
         });
         setIsLoading(false);
         return;
       }
 
-      const { error } = await supabase.auth.updateUser({ password });
-
-      if (error) {
-        if (error.code === "same_password") {
-          setErrors({ form: "Новий пароль має відрізнятися від поточного." });
-        } else if (
-          error.status === 401 ||
-          error.status === 403 ||
-          error.code === "session_not_found"
-        ) {
-          await clearServerRecoveryCookie();
-          setErrors({
-            form: "Сесія відновлення недійсна або закінчилася. Запросіть нове посилання.",
-          });
-        } else {
-          setErrors({ form: "Не вдалося оновити пароль. Спробуйте ще раз." });
-        }
-        setIsLoading(false);
-        return;
-      }
-
-      await clearServerRecoveryCookie();
-
       try {
+        const supabase = createClient();
         await supabase.auth.signOut?.();
       } catch {
-        // Ignore signOut failures after password update succeeded.
+        // Ignore browser client signOut errors; server session has already been cleared.
       }
 
       setConfirmedRecoveryUserId(null);

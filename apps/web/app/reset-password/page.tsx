@@ -5,6 +5,7 @@ import { authLinkClassName } from "@/components/auth/auth-shared";
 import { ResetPasswordForm } from "@/components/auth/reset-password-form";
 import {
   RECOVERY_COOKIE_NAME,
+  verifyActiveRecoverySession,
   verifyRecoveryCookieValue,
 } from "@/lib/supabase/recovery-cookie";
 import { createClient } from "@/lib/supabase/server";
@@ -26,9 +27,16 @@ export default async function ResetPasswordPage({
   if (!initialError && parsedRecoveryCookie) {
     try {
       const supabase = await createClient();
-      const { data, error: userError } = await supabase.auth.getUser();
-      if (!userError && data?.user?.id && data.user.id === parsedRecoveryCookie.userId) {
-        verifiedRecoveryUserId = data.user.id;
+      const [{ data: userData, error: userError }, { data: sessionData, error: sessionError }] =
+        await Promise.all([supabase.auth.getUser(), supabase.auth.getSession()]);
+
+      if (!userError && !sessionError) {
+        const verified = verifyActiveRecoverySession({
+          cookieValue: rawRecoveryCookie,
+          userId: userData?.user?.id,
+          session: sessionData?.session,
+        });
+        verifiedRecoveryUserId = verified?.userId ?? null;
       }
     } catch {
       verifiedRecoveryUserId = null;

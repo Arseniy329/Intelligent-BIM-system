@@ -3,6 +3,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import {
   clearRecoveryCookie,
+  computeSessionFingerprint,
   decodeJwtPayload,
   hasRecoveryAmrClaim,
   setRecoveryCookie,
@@ -60,12 +61,15 @@ export async function GET(request: NextRequest) {
       if (!error && data?.session?.user?.id) {
         if (isRecoveryTarget) {
           const jwtPayload = decodeJwtPayload(data.session.access_token);
-          if (!hasRecoveryAmrClaim(jwtPayload?.amr)) {
+          const sessionFingerprint = computeSessionFingerprint(data.session);
+          if (!hasRecoveryAmrClaim(jwtPayload?.amr) || !sessionFingerprint) {
             return rejectCallback();
           }
 
           const response = callbackRedirect(nextDestination);
-          setRecoveryCookie(response, data.session.user.id);
+          if (!setRecoveryCookie(response, data.session.user.id, sessionFingerprint)) {
+            return rejectCallback();
+          }
           return response;
         }
 
@@ -91,12 +95,15 @@ export async function GET(request: NextRequest) {
       if (!error) {
         if (type === "recovery") {
           const userId = data?.user?.id ?? data?.session?.user?.id;
-          if (!userId) {
+          const sessionFingerprint = computeSessionFingerprint(data?.session);
+          if (!userId || !sessionFingerprint) {
             return rejectCallback();
           }
 
           const response = callbackRedirect(nextDestination);
-          setRecoveryCookie(response, userId);
+          if (!setRecoveryCookie(response, userId, sessionFingerprint)) {
+            return rejectCallback();
+          }
           return response;
         }
 

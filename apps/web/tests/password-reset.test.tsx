@@ -3,14 +3,19 @@ import "@testing-library/jest-dom/vitest";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import React, { type ReactNode } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { NextRequest } from "next/server";
 import { LoginForm } from "@/components/auth/login-form";
 import { ForgotPasswordForm } from "@/components/auth/forgot-password-form";
 import { ResetPasswordForm } from "@/components/auth/reset-password-form";
 import ForgotPasswordPage from "@/app/(auth)/forgot-password/page";
 import LoginPage from "@/app/(auth)/login/page";
 import ResetPasswordPage from "@/app/reset-password/page";
+import { POST as clearRecoveryPost } from "@/app/auth/recovery/clear/route";
+import { POST as confirmRecoveryPost } from "@/app/auth/recovery/confirm/route";
+import { POST as resetPasswordPost } from "@/app/auth/reset-password/route";
 import {
   RECOVERY_COOKIE_NAME,
+  computeSessionFingerprint,
   createRecoveryCookieValue,
 } from "@/lib/supabase/recovery-cookie";
 
@@ -19,33 +24,37 @@ const {
   routerRefreshMock,
   signInWithPasswordMock,
   resetPasswordForEmailMock,
-  getSessionMock,
-  getUserMock,
-  exchangeCodeForSessionMock,
-  verifyOtpMock,
-  setSessionMock,
-  updateUserMock,
-  signOutMock,
+  clientGetSessionMock,
+  clientGetUserMock,
+  clientExchangeCodeForSessionMock,
+  clientVerifyOtpMock,
+  clientSetSessionMock,
+  clientSignOutMock,
   onAuthStateChangeMock,
-  cookieGetMock,
   serverGetUserMock,
-  fetchMock,
+  serverGetSessionMock,
+  serverUpdateUserMock,
+  serverVerifyOtpMock,
+  serverSignOutMock,
+  cookieGetMock,
 } = vi.hoisted(() => ({
   routerReplaceMock: vi.fn(),
   routerRefreshMock: vi.fn(),
   signInWithPasswordMock: vi.fn(),
   resetPasswordForEmailMock: vi.fn(),
-  getSessionMock: vi.fn(),
-  getUserMock: vi.fn(),
-  exchangeCodeForSessionMock: vi.fn(),
-  verifyOtpMock: vi.fn(),
-  setSessionMock: vi.fn(),
-  updateUserMock: vi.fn(),
-  signOutMock: vi.fn(),
+  clientGetSessionMock: vi.fn(),
+  clientGetUserMock: vi.fn(),
+  clientExchangeCodeForSessionMock: vi.fn(),
+  clientVerifyOtpMock: vi.fn(),
+  clientSetSessionMock: vi.fn(),
+  clientSignOutMock: vi.fn(),
   onAuthStateChangeMock: vi.fn(),
-  cookieGetMock: vi.fn(),
   serverGetUserMock: vi.fn(),
-  fetchMock: vi.fn(),
+  serverGetSessionMock: vi.fn(),
+  serverUpdateUserMock: vi.fn(),
+  serverVerifyOtpMock: vi.fn(),
+  serverSignOutMock: vi.fn(),
+  cookieGetMock: vi.fn(),
 }));
 
 vi.mock("next/navigation", () => ({
@@ -91,13 +100,12 @@ vi.mock("@/lib/supabase/client", () => ({
     auth: {
       signInWithPassword: signInWithPasswordMock,
       resetPasswordForEmail: resetPasswordForEmailMock,
-      getSession: getSessionMock,
-      getUser: getUserMock,
-      exchangeCodeForSession: exchangeCodeForSessionMock,
-      verifyOtp: verifyOtpMock,
-      setSession: setSessionMock,
-      updateUser: updateUserMock,
-      signOut: signOutMock,
+      getSession: clientGetSessionMock,
+      getUser: clientGetUserMock,
+      exchangeCodeForSession: clientExchangeCodeForSessionMock,
+      verifyOtp: clientVerifyOtpMock,
+      setSession: clientSetSessionMock,
+      signOut: clientSignOutMock,
       onAuthStateChange: onAuthStateChangeMock,
     },
   }),
@@ -107,32 +115,134 @@ vi.mock("@/lib/supabase/server", () => ({
   createClient: async () => ({
     auth: {
       getUser: serverGetUserMock,
+      getSession: serverGetSessionMock,
+      updateUser: serverUpdateUserMock,
+      verifyOtp: serverVerifyOtpMock,
+      signOut: serverSignOutMock,
     },
   }),
 }));
 
+function makeFakeJwt(payload: Record<string, unknown>): string {
+  const header = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" }), "utf8").toString(
+    "base64url",
+  );
+  const body = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+  return `${header}.${body}.fake-signature`;
+}
+
+function makeFakeSession(params: {
+  userId: string;
+  sessionId: string;
+  amrMethod: string;
+  refreshToken?: string;
+}) {
+  return {
+    access_token: makeFakeJwt({
+      sub: params.userId,
+      session_id: params.sessionId,
+      amr: [{ method: params.amrMethod, timestamp: 1700000000 }],
+    }),
+    refresh_token: params.refreshToken ?? `ref-${params.sessionId}`,
+    user: { id: params.userId },
+  };
+}
+
 describe("Password Reset Flow (BIM-281)", () => {
   const originalFetch = globalThis.fetch;
+  const originalSecret = process.env.AUTH_RECOVERY_COOKIE_SECRET;
+  let activeRecoveryCookie: string | undefined;
+  let fetchSpy: ReturnType<typeof vi.fn>;
+
+  function setActiveCookieFromResponse(res: {
+    cookies: { get: (name: string) => { value: string; maxAge?: number } | undefined };
+  }) {
+    const cookie = res.cookies.get(RECOVERY_COOKIE_NAME);
+    if (!cookie) return;
+    if (cookie.maxAge === 0 || !cookie.value) {
+      activeRecoveryCookie = undefined;
+    } else {
+      activeRecoveryCookie = cookie.value;
+    }
+  }
 
   beforeEach(() => {
     vi.clearAllMocks();
     window.history.replaceState({}, "", "/");
+    process.env.AUTH_RECOVERY_COOKIE_SECRET = "test-only-recovery-hmac-secret";
+    activeRecoveryCookie = undefined;
+
+    cookieGetMock.mockImplementation((name: string) => {
+      if (name === RECOVERY_COOKIE_NAME && activeRecoveryCookie) {
+        return { name: RECOVERY_COOKIE_NAME, value: activeRecoveryCookie };
+      }
+      return undefined;
+    });
+
     onAuthStateChangeMock.mockReturnValue({
       data: { subscription: { unsubscribe: vi.fn() } },
     });
-    getSessionMock.mockResolvedValue({ data: { session: null }, error: null });
-    getUserMock.mockResolvedValue({ data: { user: null }, error: null });
+    clientGetSessionMock.mockResolvedValue({ data: { session: null }, error: null });
+    clientGetUserMock.mockResolvedValue({ data: { user: null }, error: null });
+    clientSignOutMock.mockResolvedValue({ error: null });
+
     serverGetUserMock.mockResolvedValue({ data: { user: null }, error: null });
-    cookieGetMock.mockReturnValue(undefined);
-    signOutMock.mockResolvedValue({ error: null });
-    fetchMock.mockResolvedValue(new Response(JSON.stringify({ cleared: true }), { status: 200 }));
-    globalThis.fetch = fetchMock as typeof fetch;
+    serverGetSessionMock.mockResolvedValue({ data: { session: null }, error: null });
+    serverSignOutMock.mockResolvedValue({ error: null });
+
+    fetchSpy = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const urlPath = typeof input === "string" ? input : input.toString();
+      const bodyStr = typeof init?.body === "string" ? init.body : undefined;
+      const headers = new Headers(init?.headers);
+      if (activeRecoveryCookie) {
+        headers.set("cookie", `${RECOVERY_COOKIE_NAME}=${activeRecoveryCookie}`);
+      }
+
+      if (urlPath.endsWith("/auth/recovery/confirm")) {
+        const res = await confirmRecoveryPost(
+          new NextRequest("https://app.example.com/auth/recovery/confirm", {
+            method: "POST",
+            headers,
+            body: bodyStr,
+          }),
+        );
+        setActiveCookieFromResponse(res);
+        return res;
+      }
+
+      if (urlPath.endsWith("/auth/reset-password")) {
+        const res = await resetPasswordPost(
+          new NextRequest("https://app.example.com/auth/reset-password", {
+            method: "POST",
+            headers,
+            body: bodyStr,
+          }),
+        );
+        setActiveCookieFromResponse(res);
+        return res;
+      }
+
+      if (urlPath.endsWith("/auth/recovery/clear")) {
+        const res = await clearRecoveryPost();
+        setActiveCookieFromResponse(res);
+        return res;
+      }
+
+      return new Response(JSON.stringify({ error: "Unexpected URL" }), { status: 404 });
+    });
+
+    globalThis.fetch = fetchSpy as unknown as typeof fetch;
   });
 
   afterEach(() => {
     cleanup();
     vi.useRealTimers();
     globalThis.fetch = originalFetch;
+    if (originalSecret === undefined) {
+      delete process.env.AUTH_RECOVERY_COOKIE_SECRET;
+    } else {
+      process.env.AUTH_RECOVERY_COOKIE_SECRET = originalSecret;
+    }
     delete process.env.NEXT_PUBLIC_SITE_URL;
     delete process.env.NEXT_PUBLIC_APP_URL;
   });
@@ -276,7 +386,7 @@ describe("Password Reset Flow (BIM-281)", () => {
     });
   });
 
-  describe("Reset password security & form flow", () => {
+  describe("Reset password security & submit-time validation", () => {
     it("blocks regular authenticated sessions (SIGNED_IN / getSession / getUser) without recovery proof", async () => {
       let authCallback: ((event: string, session: unknown) => void) | undefined;
       onAuthStateChangeMock.mockImplementation((cb) => {
@@ -284,12 +394,21 @@ describe("Password Reset Flow (BIM-281)", () => {
         return { data: { subscription: { unsubscribe: vi.fn() } } };
       });
 
-      const regularSession = {
-        access_token: "regular-session-token",
-        user: { id: "user-regular-123" },
-      };
-      getSessionMock.mockResolvedValue({ data: { session: regularSession }, error: null });
-      getUserMock.mockResolvedValue({ data: { user: { id: "user-regular-123" } }, error: null });
+      const regularSession = makeFakeSession({
+        userId: "user-regular-123",
+        sessionId: "sess-regular-1",
+        amrMethod: "password",
+      });
+      clientGetSessionMock.mockResolvedValue({ data: { session: regularSession }, error: null });
+      clientGetUserMock.mockResolvedValue({
+        data: { user: { id: "user-regular-123" } },
+        error: null,
+      });
+      serverGetUserMock.mockResolvedValue({
+        data: { user: { id: "user-regular-123" } },
+        error: null,
+      });
+      serverGetSessionMock.mockResolvedValue({ data: { session: regularSession }, error: null });
 
       render(<ResetPasswordForm />);
 
@@ -304,56 +423,169 @@ describe("Password Reset Flow (BIM-281)", () => {
       });
 
       expect(screen.queryByLabelText("Новий пароль")).not.toBeInTheDocument();
-      expect(updateUserMock).not.toHaveBeenCalled();
+      expect(serverUpdateUserMock).not.toHaveBeenCalled();
     });
 
-    it("rejects non-recovery hash tokens (type=magiclink)", async () => {
-      window.history.replaceState(
-        {},
-        "",
-        "/reset-password#access_token=acc-123&refresh_token=ref-456&type=magiclink",
-      );
+    it("blocks submission when recovery cookie expires while the page is left open", async () => {
+      vi.useFakeTimers();
+      const baseTime = new Date("2026-12-07T12:00:00Z").getTime();
+      vi.setSystemTime(baseTime);
 
-      render(<ResetPasswordForm />);
+      const recoverySession = makeFakeSession({
+        userId: "user-recovery-456",
+        sessionId: "sess-rec-expire",
+        amrMethod: "recovery",
+      });
+      const fingerprint = computeSessionFingerprint(recoverySession)!;
+      activeRecoveryCookie = createRecoveryCookieValue("user-recovery-456", fingerprint, baseTime)!;
+
+      serverGetUserMock.mockResolvedValue({
+        data: { user: { id: "user-recovery-456" } },
+        error: null,
+      });
+      serverGetSessionMock.mockResolvedValue({ data: { session: recoverySession }, error: null });
+
+      const page = await ResetPasswordPage({ searchParams: Promise.resolve({}) });
+      render(page);
+
+      expect(screen.getByLabelText("Новий пароль")).toBeInTheDocument();
+
+      // Leave page open past the 600s cookie TTL before submitting
+      vi.setSystemTime(baseTime + 601_000);
+
+      fireEvent.change(screen.getByLabelText("Новий пароль"), {
+        target: { value: "NewSecurePass123" },
+      });
+      fireEvent.change(screen.getByLabelText("Підтвердіть пароль"), {
+        target: { value: "NewSecurePass123" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Зберегти новий пароль" }));
+
+      await vi.waitFor(() => {
+        expect(screen.getByRole("alert")).toHaveTextContent(
+          "Посилання для скидання пароля недійсне або термін його дії закінчився.",
+        );
+      });
+
+      expect(serverUpdateUserMock).not.toHaveBeenCalled();
+      expect(activeRecoveryCookie).toBeUndefined();
+    });
+
+    it("blocks submission when active session at submit time belongs to another user or is a non-recovery session", async () => {
+      const recoverySession = makeFakeSession({
+        userId: "user-recovery-456",
+        sessionId: "sess-rec-1",
+        amrMethod: "recovery",
+      });
+      const fingerprint = computeSessionFingerprint(recoverySession)!;
+      activeRecoveryCookie = createRecoveryCookieValue("user-recovery-456", fingerprint)!;
+
+      serverGetUserMock.mockResolvedValue({
+        data: { user: { id: "user-recovery-456" } },
+        error: null,
+      });
+      serverGetSessionMock.mockResolvedValue({ data: { session: recoverySession }, error: null });
+
+      const page = await ResetPasswordPage({ searchParams: Promise.resolve({}) });
+      render(page);
+
+      expect(screen.getByLabelText("Новий пароль")).toBeInTheDocument();
+
+      // Case 1: Active session swapped to another user at submit time
+      const otherUserSession = makeFakeSession({
+        userId: "user-other-789",
+        sessionId: "sess-other-789",
+        amrMethod: "recovery",
+      });
+      serverGetUserMock.mockResolvedValueOnce({
+        data: { user: { id: "user-other-789" } },
+        error: null,
+      });
+      serverGetSessionMock.mockResolvedValueOnce({
+        data: { session: otherUserSession },
+        error: null,
+      });
+
+      fireEvent.change(screen.getByLabelText("Новий пароль"), {
+        target: { value: "NewSecurePass123" },
+      });
+      fireEvent.change(screen.getByLabelText("Підтвердіть пароль"), {
+        target: { value: "NewSecurePass123" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Зберегти новий пароль" }));
 
       await waitFor(() => {
         expect(screen.getByRole("alert")).toHaveTextContent(
           "Посилання для скидання пароля недійсне або термін його дії закінчився.",
         );
       });
+      expect(serverUpdateUserMock).not.toHaveBeenCalled();
+      expect(activeRecoveryCookie).toBeUndefined();
 
-      expect(setSessionMock).not.toHaveBeenCalled();
-      expect(updateUserMock).not.toHaveBeenCalled();
-    });
+      cleanup();
 
-    it("allows confirmed PASSWORD_RECOVERY event for matching user, validates form, updates password, and clears cookie", async () => {
-      let authCallback: ((event: string, session: unknown) => void) | undefined;
-      onAuthStateChangeMock.mockImplementation((cb) => {
-        authCallback = cb;
-        return { data: { subscription: { unsubscribe: vi.fn() } } };
-      });
-
-      getUserMock.mockResolvedValue({
+      // Case 2: Re-open with valid cookie, then swap to a regular non-recovery login session for the SAME user
+      activeRecoveryCookie = createRecoveryCookieValue("user-recovery-456", fingerprint)!;
+      serverGetUserMock.mockResolvedValue({
         data: { user: { id: "user-recovery-456" } },
         error: null,
       });
-      updateUserMock.mockResolvedValue({
-        data: { user: { id: "user-recovery-456" } },
+      serverGetSessionMock.mockResolvedValueOnce({
+        data: { session: recoverySession },
         error: null,
       });
 
-      render(<ResetPasswordForm />);
+      const page2 = await ResetPasswordPage({ searchParams: Promise.resolve({}) });
+      render(page2);
 
-      act(() => {
-        authCallback?.("PASSWORD_RECOVERY", {
-          access_token: "recovery-token",
-          user: { id: "user-recovery-456" },
-        });
+      const regularLoginSession = makeFakeSession({
+        userId: "user-recovery-456",
+        sessionId: "sess-regular-same-user",
+        amrMethod: "password",
       });
+      serverGetSessionMock.mockResolvedValueOnce({
+        data: { session: regularLoginSession },
+        error: null,
+      });
+
+      fireEvent.change(screen.getByLabelText("Новий пароль"), {
+        target: { value: "NewSecurePass123" },
+      });
+      fireEvent.change(screen.getByLabelText("Підтвердіть пароль"), {
+        target: { value: "NewSecurePass123" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Зберегти новий пароль" }));
 
       await waitFor(() => {
-        expect(screen.getByLabelText("Новий пароль")).toBeInTheDocument();
+        expect(screen.getByRole("alert")).toHaveTextContent(
+          "Посилання для скидання пароля недійсне або термін його дії закінчився.",
+        );
       });
+      expect(serverUpdateUserMock).not.toHaveBeenCalled();
+      expect(activeRecoveryCookie).toBeUndefined();
+    });
+
+    it("updates password, clears recovery cookie, signs out, and redirects when cookie & recovery session match at submit time", async () => {
+      const recoverySession = makeFakeSession({
+        userId: "user-recovery-456",
+        sessionId: "sess-rec-valid",
+        amrMethod: "recovery",
+      });
+      const fingerprint = computeSessionFingerprint(recoverySession)!;
+      activeRecoveryCookie = createRecoveryCookieValue("user-recovery-456", fingerprint)!;
+
+      serverGetUserMock.mockResolvedValue({
+        data: { user: { id: "user-recovery-456" } },
+        error: null,
+      });
+      serverGetSessionMock.mockResolvedValue({ data: { session: recoverySession }, error: null });
+      serverUpdateUserMock.mockResolvedValue({
+        data: { user: { id: "user-recovery-456" } },
+        error: null,
+      });
+
+      const page = await ResetPasswordPage({ searchParams: Promise.resolve({}) });
+      render(page);
 
       const passwordInput = screen.getByLabelText("Новий пароль");
       const confirmInput = screen.getByLabelText("Підтвердіть пароль");
@@ -365,7 +597,7 @@ describe("Password Reset Flow (BIM-281)", () => {
 
       expect(screen.getByText("Пароль має містити щонайменше 8 символів.")).toBeInTheDocument();
       expect(screen.getByText("Паролі не збігаються.")).toBeInTheDocument();
-      expect(updateUserMock).not.toHaveBeenCalled();
+      expect(serverUpdateUserMock).not.toHaveBeenCalled();
 
       const toggleButtons = screen.getAllByRole("button", { name: "Показати пароль" });
       expect(toggleButtons).toHaveLength(2);
@@ -379,13 +611,9 @@ describe("Password Reset Flow (BIM-281)", () => {
       fireEvent.click(submit);
 
       await vi.waitFor(() => {
-        expect(getUserMock).toHaveBeenCalled();
-        expect(updateUserMock).toHaveBeenCalledWith({ password: "NewSecurePass123" });
-        expect(fetchMock).toHaveBeenCalledWith("/auth/recovery/clear", {
-          method: "POST",
-          credentials: "same-origin",
-        });
-        expect(signOutMock).toHaveBeenCalled();
+        expect(serverUpdateUserMock).toHaveBeenCalledWith({ password: "NewSecurePass123" });
+        expect(serverSignOutMock).toHaveBeenCalled();
+        expect(activeRecoveryCookie).toBeUndefined();
         expect(screen.getByRole("status")).toHaveTextContent(
           "Пароль успішно оновлено. Зараз ви будете перенаправлені на сторінку входу.",
         );
@@ -396,92 +624,28 @@ describe("Password Reset Flow (BIM-281)", () => {
       expect(routerRefreshMock).toHaveBeenCalled();
     });
 
-    it("allows server-verified recovery user and blocks submission when active user.id mismatches", async () => {
-      getUserMock.mockResolvedValueOnce({
-        data: { user: { id: "user-other-789" } },
-        error: null,
+    it("supports PASSWORD_RECOVERY event and hash type=recovery through server confirm + reset endpoints", async () => {
+      const recoverySession = makeFakeSession({
+        userId: "user-recovery-456",
+        sessionId: "sess-hash-rec",
+        amrMethod: "recovery",
       });
 
-      render(<ResetPasswordForm verifiedRecoveryUserId="user-recovery-456" />);
-
-      fireEvent.change(screen.getByLabelText("Новий пароль"), {
-        target: { value: "NewSecurePass123" },
-      });
-      fireEvent.change(screen.getByLabelText("Підтвердіть пароль"), {
-        target: { value: "NewSecurePass123" },
-      });
-      fireEvent.click(screen.getByRole("button", { name: "Зберегти новий пароль" }));
-
-      await waitFor(() => {
-        const alert = screen.getByText(
-          "Сесія відновлення не збігається з поточним користувачем або закінчилася. Запросіть нове посилання.",
-        );
-        expect(alert).toHaveAttribute("role", "alert");
-      });
-
-      expect(updateUserMock).not.toHaveBeenCalled();
-      expect(fetchMock).toHaveBeenCalledWith("/auth/recovery/clear", {
-        method: "POST",
-        credentials: "same-origin",
-      });
-    });
-
-    it("ResetPasswordPage grants ready state only when signed recovery cookie matches server getUser().id", async () => {
-      cookieGetMock.mockReturnValue({
-        name: RECOVERY_COOKIE_NAME,
-        value: createRecoveryCookieValue("user-recovery-456"),
-      });
-      serverGetUserMock.mockResolvedValue({
-        data: { user: { id: "user-recovery-456" } },
-        error: null,
-      });
-
-      const validPage = await ResetPasswordPage({
-        searchParams: Promise.resolve({}),
-      });
-      render(validPage);
-
-      expect(screen.getByLabelText("Новий пароль")).toBeInTheDocument();
-      cleanup();
-
-      // Now simulate mismatched regular user while stale recovery cookie is present
-      serverGetUserMock.mockResolvedValue({
-        data: { user: { id: "user-regular-123" } },
-        error: null,
-      });
-
-      const mismatchedPage = await ResetPasswordPage({
-        searchParams: Promise.resolve({}),
-      });
-      render(mismatchedPage);
-
-      await waitFor(() => {
-        expect(screen.getByRole("alert")).toHaveTextContent(
-          "Посилання для скидання пароля недійсне або термін його дії закінчився.",
-        );
-        expect(fetchMock).toHaveBeenCalledWith("/auth/recovery/clear", {
-          method: "POST",
-          credentials: "same-origin",
-        });
-      });
-      expect(screen.queryByLabelText("Новий пароль")).not.toBeInTheDocument();
-    });
-
-    it("accepts hash recovery tokens (type=recovery), verifies user.id match, and updates password", async () => {
       window.history.replaceState(
         {},
         "",
         "/reset-password#access_token=acc-123&refresh_token=ref-456&type=recovery",
       );
-      setSessionMock.mockResolvedValue({
-        data: { session: { access_token: "acc-123", user: { id: "user-recovery-456" } } },
+      clientSetSessionMock.mockResolvedValue({
+        data: { session: recoverySession, user: { id: "user-recovery-456" } },
         error: null,
       });
-      getUserMock.mockResolvedValue({
+      serverGetUserMock.mockResolvedValue({
         data: { user: { id: "user-recovery-456" } },
         error: null,
       });
-      updateUserMock.mockResolvedValue({
+      serverGetSessionMock.mockResolvedValue({ data: { session: recoverySession }, error: null });
+      serverUpdateUserMock.mockResolvedValue({
         data: { user: { id: "user-recovery-456" } },
         error: null,
       });
@@ -489,12 +653,14 @@ describe("Password Reset Flow (BIM-281)", () => {
       render(<ResetPasswordForm />);
 
       await waitFor(() => {
-        expect(setSessionMock).toHaveBeenCalledWith({
+        expect(clientSetSessionMock).toHaveBeenCalledWith({
           access_token: "acc-123",
           refresh_token: "ref-456",
         });
         expect(screen.getByLabelText("Новий пароль")).toBeInTheDocument();
       });
+
+      expect(activeRecoveryCookie).toBeDefined();
 
       fireEvent.change(screen.getByLabelText("Новий пароль"), {
         target: { value: "NewSecurePass123" },
@@ -505,36 +671,53 @@ describe("Password Reset Flow (BIM-281)", () => {
       fireEvent.click(screen.getByRole("button", { name: "Зберегти новий пароль" }));
 
       await waitFor(() => {
-        expect(updateUserMock).toHaveBeenCalledWith({ password: "NewSecurePass123" });
+        expect(serverUpdateUserMock).toHaveBeenCalledWith({ password: "NewSecurePass123" });
+        expect(activeRecoveryCookie).toBeUndefined();
         expect(screen.getByRole("status")).toHaveTextContent(
           "Пароль успішно оновлено. Зараз ви будете перенаправлені на сторінку входу.",
         );
       });
     });
 
-    it("shows invalid/expired link state on initialError and shows Ukrainian error when updateUser fails", async () => {
-      render(<ResetPasswordForm initialError="invalid_link" />);
+    it("rejects non-recovery hash tokens (type=magiclink) and shows Ukrainian error on same_password", async () => {
+      window.history.replaceState(
+        {},
+        "",
+        "/reset-password#access_token=acc-123&refresh_token=ref-456&type=magiclink",
+      );
 
-      expect(screen.getByRole("alert")).toHaveTextContent(
-        "Посилання для скидання пароля недійсне або термін його дії закінчився.",
-      );
-      expect(screen.getByRole("link", { name: "Запросити нове посилання" })).toHaveAttribute(
-        "href",
-        "/forgot-password",
-      );
+      render(<ResetPasswordForm />);
+
+      await waitFor(() => {
+        expect(screen.getByRole("alert")).toHaveTextContent(
+          "Посилання для скидання пароля недійсне або термін його дії закінчився.",
+        );
+      });
+      expect(clientSetSessionMock).not.toHaveBeenCalled();
 
       cleanup();
+      window.history.replaceState({}, "", "/reset-password");
 
-      getUserMock.mockResolvedValue({
+      const recoverySession = makeFakeSession({
+        userId: "user-recovery-456",
+        sessionId: "sess-rec-err",
+        amrMethod: "recovery",
+      });
+      const fingerprint = computeSessionFingerprint(recoverySession)!;
+      activeRecoveryCookie = createRecoveryCookieValue("user-recovery-456", fingerprint)!;
+
+      serverGetUserMock.mockResolvedValue({
         data: { user: { id: "user-recovery-456" } },
         error: null,
       });
-      updateUserMock.mockResolvedValue({
+      serverGetSessionMock.mockResolvedValue({ data: { session: recoverySession }, error: null });
+      serverUpdateUserMock.mockResolvedValue({
         data: { user: null },
         error: { code: "same_password" },
       });
 
-      render(<ResetPasswordForm verifiedRecoveryUserId="user-recovery-456" />);
+      const page = await ResetPasswordPage({ searchParams: Promise.resolve({}) });
+      render(page);
 
       fireEvent.change(screen.getByLabelText("Новий пароль"), {
         target: { value: "SamePassword123" },
