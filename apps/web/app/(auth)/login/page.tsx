@@ -4,9 +4,9 @@ import { LoginForm } from "@/components/auth/login-form";
 export default async function LoginPage({
   searchParams,
 }: {
-  searchParams: Promise<{ error?: string | string[] }>;
+  searchParams: Promise<{ error?: string | string[]; reset?: string | string[] }>;
 }) {
-  const { error } = await searchParams;
+  const { error, reset } = await searchParams;
 
   return (
     <div>
@@ -21,6 +21,15 @@ export default async function LoginPage({
           className="mt-6 rounded-lg border border-[var(--bim-color-semantic-error-border)] bg-[var(--bim-color-semantic-error-bg)] p-3 text-sm text-[var(--bim-color-semantic-error)]"
         >
           Не вдалося підтвердити вхід за посиланням. Спробуйте увійти ще раз.
+        </p>
+      )}
+
+      {reset === "success" && (
+        <p
+          role="status"
+          className="mt-6 rounded-lg border border-[var(--bim-color-semantic-success-border)] bg-[var(--bim-color-semantic-success-bg)] p-3 text-sm text-[var(--bim-color-semantic-success)]"
+        >
+          Пароль успішно оновлено. Увійдіть із новим паролем.
         </p>
       )}
 

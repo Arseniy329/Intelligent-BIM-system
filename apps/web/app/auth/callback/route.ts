@@ -1,3 +1,4 @@
+import type { EmailOtpType } from "@supabase/supabase-js";
 import { NextResponse, type NextRequest } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 
@@ -7,8 +8,8 @@ function callbackRedirect(destination: URL) {
   });
 }
 
-function safeNextUrl(next: string | null, origin: string) {
-  const fallback = new URL("/upload", origin);
+function safeNextUrl(next: string | null, origin: string, fallbackPath = "/upload") {
+  const fallback = new URL(fallbackPath, origin);
 
   if (!next?.startsWith("/") || next.startsWith("//") || next.includes("\\")) {
     return fallback;
@@ -25,19 +26,41 @@ function safeNextUrl(next: string | null, origin: string) {
 export async function GET(request: NextRequest) {
   const { searchParams, origin } = request.nextUrl;
   const code = searchParams.get("code");
+  const tokenHash = searchParams.get("token_hash");
+  const type = searchParams.get("type");
+  const authError = searchParams.get("error");
+  const fallbackPath = type === "recovery" ? "/reset-password" : "/upload";
+  const nextDestination = safeNextUrl(searchParams.get("next"), origin, fallbackPath);
+  const isRecovery = nextDestination.pathname === "/reset-password" || type === "recovery";
 
-  if (code) {
+  if (!authError && code) {
     try {
       const supabase = await createClient();
       const { error } = await supabase.auth.exchangeCodeForSession(code);
 
       if (!error) {
-        return callbackRedirect(safeNextUrl(searchParams.get("next"), origin));
+        return callbackRedirect(nextDestination);
+      }
+    } catch {
+      // The redirect below provides a generic error without exposing auth details.
+    }
+  } else if (!authError && tokenHash && type) {
+    try {
+      const supabase = await createClient();
+      const { error } = await supabase.auth.verifyOtp({
+        token_hash: tokenHash,
+        type: type as EmailOtpType,
+      });
+
+      if (!error) {
+        return callbackRedirect(nextDestination);
       }
     } catch {
       // The redirect below provides a generic error without exposing auth details.
     }
   }
 
-  return callbackRedirect(new URL("/login?error=callback", origin));
+  return callbackRedirect(
+    new URL(isRecovery ? "/reset-password?error=invalid_link" : "/login?error=callback", origin),
+  );
 }
