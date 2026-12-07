@@ -5,7 +5,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from shapely.geometry import Point, Polygon
+from shapely.geometry import LineString, Point, Polygon
+from shapely.ops import unary_union
 
 # Статуси результату розміщення для приміщення або зони (BIM-73).
 PLACED = "placed"
@@ -53,6 +54,19 @@ ZONE_INSIDE_TOLERANCE_RATIO = 0.001
 # Для цих видів значень «суворіше» означає «більше» (мінімальні вимоги).
 # Для решти (максимальні крок/площа/відстань) суворіше — менше значення.
 _STRICTER_IS_LARGER = frozenset({"min_sound_level_dba", "min_wall_clearance_m"})
+
+# ── BIM-283: повнопокривне розміщення ────────────────────────────────────────
+# Запас на крок осі: відстані роблять трохи МЕНШИМИ за норму (Олег: менше можна,
+# більше — ніколи), і це перекриває похибку багатокутникового наближення кола у
+# shapely .buffer (вписаний 32-кутник, апофема ≈ 0.995·r), яким перевірка покриття
+# BIM-77 рахує покрите. Тож сітка свідомо трохи щільніша за точний дотик у кутах.
+_COVERAGE_SAFETY = 0.99
+# Межа кількості проходів догляду за покриттям/стінами (нерівні контури).
+_MAX_COVERAGE_FILL_STEPS = 600
+# Допуск непокритої площі при доборі — половина допуску перевірки BIM-77
+# (COVERAGE_TOLERANCE_*), щоб після розміщення перевірка проходила із запасом.
+_FILL_TOL_RATIO = 0.0025
+_FILL_TOL_MIN_M2 = 0.025
 
 
 def _parse_float(value: object) -> float:
@@ -207,16 +221,180 @@ def effective_grid_step_m(rule: RuleRecord) -> float:
     return step
 
 
+def _meter_to_unit_scale(
+    polygon: Polygon, axis_spacing_m: float, unit_scale_m: float | None
+) -> float:
+    """Скільки одиниць креслення припадає на один метр.
+
+    Відомий масштаб (``drawings.unit_scale_m`` — метрів на одиницю) переводить
+    точно. Без масштабу — стара евристика: спершу припускаємо метри, а якщо сітка
+    виходить надто щільною (контур, імовірно, у міліметрах) — вважаємо міліметри
+    (1 м = 1000 одиниць). Якщо й тоді занадто щільно — помилка (запобіжник).
+    """
+    min_x, min_y, max_x, max_y = polygon.bounds
+    width = max_x - min_x
+    height = max_y - min_y
+
+    def too_dense(units_per_m: float) -> bool:
+        spacing = axis_spacing_m * units_per_m
+        if spacing <= 0:
+            return True
+        return (width / spacing) * (height / spacing) > 5000
+
+    if unit_scale_m is not None:
+        if unit_scale_m <= 0:
+            raise ValueError("unit_scale_m must be > 0")
+        units_per_m = 1.0 / unit_scale_m
+        if too_dense(units_per_m):
+            raise ValueError(
+                f"Grid too dense. Rule value {axis_spacing_m} is too small "
+                "for room dimensions."
+            )
+        return units_per_m
+
+    if not too_dense(1.0):
+        return 1.0
+    if not too_dense(1000.0):
+        return 1000.0
+    raise ValueError(
+        f"Grid too dense. Rule value {axis_spacing_m} is too small for room dimensions."
+    )
+
+
+def _even_grid_inside(polygon: Polygon, spacing: float) -> list[tuple[float, float]]:
+    """Рівномірна сітка точок усередині полігона з кроком ``spacing``.
+
+    Приладів по осі — ceil(довжина / крок), розставлені рівномірно (перший і
+    останній на півкроку від країв), тож крок між сусідами й відстань до стіни не
+    перевищують норму. Для неправильної форми лишаються лише точки в самому
+    полігоні — решту (краї, виступи) добирають ``_fill_area_coverage`` і
+    ``_fill_wall_coverage``.
+    """
+    min_x, min_y, max_x, max_y = polygon.bounds
+    width = max_x - min_x
+    height = max_y - min_y
+    n_x = max(1, math.ceil(width / spacing)) if width > 0 else 1
+    n_y = max(1, math.ceil(height / spacing)) if height > 0 else 1
+    points: list[tuple[float, float]] = []
+    for i in range(n_x):
+        x = min_x + width * (2 * i + 1) / (2 * n_x)
+        for j in range(n_y):
+            y = min_y + height * (2 * j + 1) / (2 * n_y)
+            if polygon.covers(Point(x, y)):
+                points.append((x, y))
+    return points
+
+
+def _fill_area_coverage(
+    polygon: Polygon,
+    points: list[tuple[float, float]],
+    r_cov: float,
+    tol: float,
+) -> list[tuple[float, float]]:
+    """Додати прилади, доки вся площа не покрита дисками радіуса ``r_cov``.
+
+    Покрите й непокрите рахуються тими самими shapely-операціями (``buffer`` +
+    ``difference``), що й перевірка покриття BIM-77, тож після розміщення вона не
+    дає «неповне покриття». У кожному проході прилад ставиться у представницьку
+    точку найбільшого непокритого острівця (гарантовано всередині полігона);
+    острівці менші за допуск ігноруються.
+    """
+    for _ in range(_MAX_COVERAGE_FILL_STEPS):
+        covered = unary_union([Point(px, py).buffer(r_cov) for px, py in points])
+        uncovered = polygon.difference(covered)
+        if uncovered.is_empty or uncovered.area <= tol:
+            break
+        parts = getattr(uncovered, "geoms", None)
+        geoms = list(parts) if parts is not None else [uncovered]
+        added = False
+        for geom in geoms:
+            if geom.is_empty or geom.area <= tol:
+                continue
+            rep = geom.representative_point()
+            if polygon.covers(rep):
+                points.append((rep.x, rep.y))
+                added = True
+        if not added:
+            break
+    return points
+
+
+def _inward_point(
+    polygon: Polygon, a: tuple[float, float], b: tuple[float, float], wall: float
+) -> tuple[float, float] | None:
+    """Точка всередині полігона біля середини стіни ``a``–``b``, не далі ``wall``.
+
+    Рухаємось від середини сегмента перпендикуляром усередину. Відстань приладу до
+    сегмента тоді ≤ ``0.8·wall`` < ``wall``, тож перевірка відстані до стіни BIM-77
+    проходить. Для тонких/неопуклих ділянок глибина зменшується, доки точка не
+    опиниться всередині.
+    """
+    mx, my = (a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    length = math.hypot(dx, dy)
+    if length == 0:
+        return None
+    nx, ny = -dy / length, dx / length
+    depth = wall * 0.8
+    while depth > wall * 1e-3:
+        for sign in (1.0, -1.0):
+            cand = Point(mx + sign * nx * depth, my + sign * ny * depth)
+            if polygon.covers(cand):
+                return (float(cand.x), float(cand.y))
+        depth *= 0.5
+    return None
+
+
+def _fill_wall_coverage(
+    polygon: Polygon, points: list[tuple[float, float]], wall: float
+) -> list[tuple[float, float]]:
+    """Додати прилад біля кожної стіни, від якої всі прилади далі за ``wall``.
+
+    Відстань рахується від самого СЕГМЕНТА стіни до приладу (closest approach) —
+    так само, як ``_max_wall_segment_distance`` у перевірці BIM-77, — тож на
+    сегмент досить одного приладу поблизу, і зайвих приладів у кутах не виникає.
+    """
+    if wall <= 0:
+        return points
+    coords = list(polygon.exterior.coords)
+    for a, b in zip(coords, coords[1:], strict=False):
+        if math.hypot(b[0] - a[0], b[1] - a[1]) < 0.1:
+            continue
+        segment = LineString([a, b])
+        nearest = min(segment.distance(Point(px, py)) for px, py in points)
+        if nearest <= wall:
+            continue
+        extra = _inward_point(polygon, a, b, wall)
+        if extra is not None:
+            points.append(extra)
+    return points
+
+
 def place_devices_from_rule(
     room_coords: list[tuple[float, float]],
     rule: RuleRecord,
     unit_scale_m: float | None = None,
+    *,
+    max_wall_distance_m: float | None = None,
 ) -> list[DevicePlacement]:
-    """Розставити сповіщувачі квадратною сіткою всередині контуру.
+    """Розставити прилади так, щоб покрити ВСЮ площу приміщення (BIM-283).
 
-    ``unit_scale_m`` — метрів в одній одиниці креслення (``drawings.unit_scale_m``).
-    Крок у правилі задано в метрах, тож за відомого масштабу він переводиться в
-    одиниці креслення точно. Без масштабу лишається стара евристика для DXF у мм.
+    Замість рідкої сітки, що лишала непокриті смуги біля стін і попередження,
+    система сама ставить стільки приладів і так їх розташовує, щоб кожна точка
+    площі була в межах радіуса покриття правила, а відстані (між приладами й до
+    стін) не перевищували норму — меншими бути можуть, більшими ніколи (правило
+    Олега). Контур неправильної форми (трикутний, Г-подібний, зі скошеними кутами
+    чи виступами) перевіряється за самим полігоном, а не за прямокутником навколо.
+
+    Відстані — лише з правил: ``rule`` задає максимальний крок (``value_kind`` =
+    ``max_grid_spacing_m``, з урахуванням площі захисту через
+    ``effective_grid_step_m``), ``max_wall_distance_m`` — максимальну відстань до
+    стіни (правило ``max_wall_distance_m``); якщо його не задано, береться
+    половина кроку — той самий запасний поріг, що й у перевірці BIM-77.
+
+    ``unit_scale_m`` — метрів в одній одиниці креслення (``drawings.unit_scale_m``):
+    відомий масштаб переводить норми в одиниці точно, без нього лишається стара
+    евристика для DXF у міліметрах.
     """
     if rule.value_kind != "max_grid_spacing_m":
         raise ValueError(
@@ -227,71 +405,49 @@ def place_devices_from_rule(
     if polygon.is_empty or not polygon.is_valid:
         raise ValueError("Invalid or empty room polygon")
 
-    step = effective_grid_step_m(rule)
-    if step <= 0:
+    grid_spacing_m = float(rule.threshold)
+    step_m = effective_grid_step_m(rule)
+    if grid_spacing_m <= 0 or step_m <= 0:
         raise ValueError("Rule value must be > 0")
+    r_cov_m = step_m * math.sqrt(2.0) / 2.0
 
-    if unit_scale_m is not None:
-        if unit_scale_m <= 0:
-            raise ValueError("unit_scale_m must be > 0")
-        step /= unit_scale_m
+    if max_wall_distance_m is not None and max_wall_distance_m > 0:
+        wall_m = float(max_wall_distance_m)
+    else:
+        wall_m = grid_spacing_m / 2.0
 
-    min_x, min_y, max_x, max_y = polygon.bounds
-    width = max_x - min_x
-    height = max_y - min_y
-    estimated_points = (width / step) * (height / step)
+    # Крок осі: мінімум із кроку покриття та подвоєної відстані до стіни, із
+    # запасом _COVERAGE_SAFETY. Так виконуються всі перевірки BIM-77 одразу:
+    # крок MST ≤ норми, покриття (клітина ≤ step), відстань до стіни ≤ норми.
+    axis_spacing_m = _COVERAGE_SAFETY * min(step_m, 2.0 * wall_m)
 
-    if estimated_points > 5000:
-        if unit_scale_m is not None:
-            raise ValueError(
-                f"Grid too dense. Rule value {step} is too small for room dimensions."
-            )
-        # Legacy DXF support: coordinates may be in millimeters.
-        step *= 1000.0
-        estimated_points = (width / step) * (height / step)
-        if estimated_points > 5000:
-            raise ValueError(
-                f"Grid too dense. Rule value {step} is too small for room dimensions."
-            )
+    units_per_m = _meter_to_unit_scale(polygon, axis_spacing_m, unit_scale_m)
+    spacing = axis_spacing_m * units_per_m
+    r_cov = r_cov_m * units_per_m
+    wall = wall_m * units_per_m
+    tol = max(_FILL_TOL_MIN_M2 * units_per_m**2, _FILL_TOL_RATIO * polygon.area)
 
-    offset = step / 2.0
-    xs: list[float] = []
-    x = min_x + offset
-    while x + offset <= max_x:
-        xs.append(x)
-        x += step
-
-    ys: list[float] = []
-    y = min_y + offset
-    while y + offset <= max_y:
-        ys.append(y)
-        y += step
-
-    devices: list[DevicePlacement] = []
-    for x in xs:
-        for y in ys:
-            if polygon.covers(Point(x, y)):
-                devices.append(
-                    DevicePlacement(
-                        x=float(x),
-                        y=float(y),
-                        rule_id=rule.id,
-                    )
-                )
-
-    if not devices:
-        fallback_point = polygon.representative_point()
-        if not (polygon.contains(fallback_point) or polygon.covers(fallback_point)):
+    points = _even_grid_inside(polygon, spacing)
+    if not points:
+        rep = polygon.representative_point()
+        if not polygon.covers(rep):
             raise ValueError("Unable to place fallback device inside room polygon")
-        devices.append(
-            DevicePlacement(
-                x=float(fallback_point.x),
-                y=float(fallback_point.y),
-                rule_id=rule.id,
-            )
-        )
+        points = [(rep.x, rep.y)]
 
-    return [device for device in devices if polygon.covers(Point(device.x, device.y))]
+    points = _fill_area_coverage(polygon, points, r_cov, tol)
+    points = _fill_wall_coverage(polygon, points, wall)
+
+    devices = [
+        DevicePlacement(x=float(x), y=float(y), rule_id=rule.id)
+        for (x, y) in points
+        if polygon.covers(Point(x, y))
+    ]
+    if not devices:
+        rep = polygon.representative_point()
+        if not polygon.covers(rep):
+            raise ValueError("Unable to place fallback device inside room polygon")
+        devices = [DevicePlacement(x=float(rep.x), y=float(rep.y), rule_id=rule.id)]
+    return devices
 
 
 generate_devices_for_polygon = place_devices_from_rule
@@ -581,6 +737,30 @@ def build_placement_targets(
     return targets
 
 
+def _wall_distance_m(
+    rules: Sequence[Mapping[str, object]],
+    *,
+    device_type: str,
+    room_type: str | None,
+    height_m: float | None,
+) -> float | None:
+    """Відстань до стіни з правила ``max_wall_distance_m`` для цього типу/висоти.
+
+    None, якщо такого правила немає — тоді розміщення бере половину кроку (той
+    самий запасний поріг, що й у перевірці BIM-77). Значення — лише з правил.
+    """
+    if height_m is None or height_m <= 0:
+        return None
+    wall_rule = select_rule_for_room(
+        rules,
+        device_type=device_type,
+        room_type=room_type,
+        room_height_m=height_m,
+        value_kind="max_wall_distance_m",
+    )
+    return wall_rule.threshold if wall_rule is not None else None
+
+
 def place_targets(
     targets: Sequence[PlacementTarget],
     rules: Sequence[Mapping[str, object]],
@@ -622,7 +802,15 @@ def place_targets(
 
         try:
             devices = place_devices_from_rule(
-                target.coords, decision.rule, unit_scale_m=unit_scale_m
+                target.coords,
+                decision.rule,
+                unit_scale_m=unit_scale_m,
+                max_wall_distance_m=_wall_distance_m(
+                    rules,
+                    device_type=device_type,
+                    room_type=target.room_type,
+                    height_m=target.height_m,
+                ),
             )
         except ValueError:
             # Один зіпсований контур не повинен скасовувати розміщення в інших
@@ -758,7 +946,15 @@ def place_detector_targets(
 
         try:
             devices = place_devices_from_rule(
-                target.coords, decision.rule, unit_scale_m=unit_scale_m
+                target.coords,
+                decision.rule,
+                unit_scale_m=unit_scale_m,
+                max_wall_distance_m=_wall_distance_m(
+                    rules,
+                    device_type=decision.rule.device_type,
+                    room_type=target.room_type,
+                    height_m=target.height_m,
+                ),
             )
         except ValueError:
             outcomes.append(

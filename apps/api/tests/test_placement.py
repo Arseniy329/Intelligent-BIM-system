@@ -17,6 +17,9 @@ from src.modules.placement.service import (
 
 class TestPlacement(unittest.TestCase):
     def test_rectangle_room(self) -> None:
+        # BIM-283: прилади покривають усю площу; крок рівномірний, прилади всередині
+        # контуру. Межі навмисно не перевіряємо «за 1 м від стіни» — тепер прилади
+        # можуть стояти ближче до стін, щоб не лишати непокритих смуг.
         room = [(0.0, 0.0), (10.0, 0.0), (10.0, 8.0), (0.0, 8.0)]
         rule = RuleRecord(
             id="rule-1",
@@ -25,18 +28,17 @@ class TestPlacement(unittest.TestCase):
         )
 
         devices = place_devices_from_rule(room, rule)
+        polygon = Polygon(room)
 
         self.assertGreater(len(devices), 0)
-        self.assertTrue(all(device.x >= 1.0 for device in devices))
-        self.assertTrue(all(device.x <= 9.0 for device in devices))
-        self.assertTrue(all(device.y >= 1.0 for device in devices))
-        self.assertTrue(all(device.y <= 7.0 for device in devices))
-
-        xs = sorted(device.x for device in devices)
-        ys = sorted(device.y for device in devices)
-
-        self.assertLessEqual(max(xs) - min(xs), 8.0)
-        self.assertLessEqual(max(ys) - min(ys), 6.0)
+        self.assertTrue(
+            all(polygon.covers(Point(device.x, device.y)) for device in devices)
+        )
+        # крок між сусідніми приладами не перевищує норму
+        xs = sorted({round(device.x, 6) for device in devices})
+        if len(xs) >= 2:
+            gaps = [b - a for a, b in zip(xs, xs[1:], strict=False)]
+            self.assertLessEqual(max(gaps), 2.0 + 1e-6)
 
     def test_l_shape_room(self) -> None:
         room = [(0.0, 0.0), (6.0, 0.0), (6.0, 2.0), (4.0, 2.0), (4.0, 6.0), (0.0, 6.0)]
@@ -77,11 +79,14 @@ class TestPlacement(unittest.TestCase):
         )
 
         devices = place_devices_from_rule(room, rule)
+        polygon = Polygon(room)
 
-        self.assertGreater(len(devices), 0)
-        self.assertLessEqual(len(devices), 50)
-        self.assertTrue(all(device.x >= 1000.0 for device in devices))
-        self.assertTrue(all(device.y >= 1000.0 for device in devices))
+        # Евристика мм спрацювала: прилади в межах контуру (в мм), не поодинокі.
+        self.assertGreater(len(devices), 1)
+        self.assertLessEqual(len(devices), 60)
+        self.assertTrue(
+            all(polygon.covers(Point(device.x, device.y)) for device in devices)
+        )
 
     def test_extreme_density_circuit_breaker(self) -> None:
         room = [
