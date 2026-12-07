@@ -23,13 +23,36 @@ type ResetPasswordErrors = {
 
 type ResetPasswordFormProps = {
   initialError?: string | null;
+  verifiedRecoveryUserId?: string | null;
+  clearStaleRecoveryCookie?: boolean;
 };
 
-export function ResetPasswordForm({ initialError = null }: ResetPasswordFormProps) {
+async function clearServerRecoveryCookie(): Promise<void> {
+  if (typeof fetch !== "function") return;
+  try {
+    await fetch("/auth/recovery/clear", {
+      method: "POST",
+      credentials: "same-origin",
+    });
+  } catch {
+    // Ignore network/test environment errors when clearing the recovery cookie.
+  }
+}
+
+export function ResetPasswordForm({
+  initialError = null,
+  verifiedRecoveryUserId = null,
+  clearStaleRecoveryCookie = false,
+}: ResetPasswordFormProps) {
   const router = useRouter();
   const redirectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hasServerVerifiedRecovery = !initialError && Boolean(verifiedRecoveryUserId);
+
+  const [confirmedRecoveryUserId, setConfirmedRecoveryUserId] = useState<string | null>(
+    hasServerVerifiedRecovery ? verifiedRecoveryUserId : null,
+  );
   const [recoveryState, setRecoveryState] = useState<RecoveryState>(
-    initialError ? "invalid" : "checking",
+    initialError ? "invalid" : hasServerVerifiedRecovery ? "ready" : "checking",
   );
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -48,48 +71,44 @@ export function ResetPasswordForm({ initialError = null }: ResetPasswordFormProp
 
   useEffect(() => {
     if (initialError) {
+      void clearServerRecoveryCookie();
       return;
+    }
+
+    const searchParams = new URLSearchParams(window.location.search);
+    const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ""));
+
+    if (hasServerVerifiedRecovery) {
+      if (searchParams.get("error") || hashParams.get("error")) {
+        void clearServerRecoveryCookie();
+        queueMicrotask(() => {
+          setConfirmedRecoveryUserId(null);
+          setRecoveryState("invalid");
+        });
+      }
+      return;
+    }
+
+    if (clearStaleRecoveryCookie) {
+      void clearServerRecoveryCookie();
     }
 
     let isActive = true;
     const supabase = createClient();
 
-    const searchParams = new URLSearchParams(window.location.search);
-    const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ""));
-
     const authSubscription = supabase.auth.onAuthStateChange?.((event, session) => {
       if (!isActive) return;
-      if ((event === "PASSWORD_RECOVERY" || event === "SIGNED_IN") && session) {
+      if (event === "PASSWORD_RECOVERY" && session?.user?.id) {
+        setConfirmedRecoveryUserId(session.user.id);
         setRecoveryState((current) => (current === "success" ? current : "ready"));
       }
     });
 
-    async function resolveRecoverySession() {
+    async function resolveClientRecovery() {
       try {
         if (searchParams.get("error") || hashParams.get("error")) {
-          setRecoveryState((current) => (current === "ready" ? current : "invalid"));
-          return;
-        }
-
-        const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
-        if (!isActive) return;
-
-        if (!sessionError && sessionData?.session) {
-          setRecoveryState("ready");
-          return;
-        }
-
-        const code = searchParams.get("code");
-        if (code) {
-          const { data, error } = await supabase.auth.exchangeCodeForSession(code);
+          await clearServerRecoveryCookie();
           if (!isActive) return;
-
-          if (!error && data?.session) {
-            window.history.replaceState({}, "", window.location.pathname);
-            setRecoveryState("ready");
-            return;
-          }
-
           setRecoveryState((current) => (current === "ready" ? current : "invalid"));
           return;
         }
@@ -103,12 +122,16 @@ export function ResetPasswordForm({ initialError = null }: ResetPasswordFormProp
           });
           if (!isActive) return;
 
-          if (!error && data?.session) {
+          const userId = data?.user?.id ?? data?.session?.user?.id;
+          if (!error && userId) {
             window.history.replaceState({}, "", window.location.pathname);
+            setConfirmedRecoveryUserId(userId);
             setRecoveryState("ready");
             return;
           }
 
+          await clearServerRecoveryCookie();
+          if (!isActive) return;
           setRecoveryState((current) => (current === "ready" ? current : "invalid"));
           return;
         }
@@ -116,22 +139,31 @@ export function ResetPasswordForm({ initialError = null }: ResetPasswordFormProp
         const accessToken = hashParams.get("access_token");
         const refreshToken = hashParams.get("refresh_token");
         const hashType = hashParams.get("type");
-        if (accessToken && refreshToken && (!hashType || hashType === "recovery")) {
+        if (accessToken && refreshToken && hashType === "recovery") {
           const { data, error } = await supabase.auth.setSession({
             access_token: accessToken,
             refresh_token: refreshToken,
           });
           if (!isActive) return;
 
-          if (!error && data?.session) {
+          const userId = data?.user?.id ?? data?.session?.user?.id;
+          if (!error && userId) {
             window.history.replaceState({}, "", window.location.pathname);
+            setConfirmedRecoveryUserId(userId);
             setRecoveryState("ready");
             return;
           }
 
+          await clearServerRecoveryCookie();
+          if (!isActive) return;
           setRecoveryState((current) => (current === "ready" ? current : "invalid"));
           return;
         }
+
+        // Allow Supabase client initialization to flush PASSWORD_RECOVERY events
+        // without trusting getSession() as proof of password recovery.
+        await supabase.auth.getSession?.();
+        if (!isActive) return;
 
         setRecoveryState((current) => (current === "ready" ? current : "invalid"));
       } catch {
@@ -140,13 +172,13 @@ export function ResetPasswordForm({ initialError = null }: ResetPasswordFormProp
       }
     }
 
-    void resolveRecoverySession();
+    void resolveClientRecovery();
 
     return () => {
       isActive = false;
       authSubscription?.data?.subscription?.unsubscribe?.();
     };
-  }, [initialError]);
+  }, [clearStaleRecoveryCookie, hasServerVerifiedRecovery, initialError]);
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -171,11 +203,32 @@ export function ResetPasswordForm({ initialError = null }: ResetPasswordFormProp
       return;
     }
 
+    if (!confirmedRecoveryUserId) {
+      await clearServerRecoveryCookie();
+      setErrors({
+        form: "Сесія відновлення пароля не підтверджена. Запросіть нове посилання.",
+      });
+      return;
+    }
+
     setErrors({});
     setIsLoading(true);
 
     try {
       const supabase = createClient();
+      const { data: userData, error: userError } = await supabase.auth.getUser();
+      const activeUserId = userData?.user?.id;
+
+      if (userError || !activeUserId || activeUserId !== confirmedRecoveryUserId) {
+        await clearServerRecoveryCookie();
+        setConfirmedRecoveryUserId(null);
+        setErrors({
+          form: "Сесія відновлення не збігається з поточним користувачем або закінчилася. Запросіть нове посилання.",
+        });
+        setIsLoading(false);
+        return;
+      }
+
       const { error } = await supabase.auth.updateUser({ password });
 
       if (error) {
@@ -186,6 +239,7 @@ export function ResetPasswordForm({ initialError = null }: ResetPasswordFormProp
           error.status === 403 ||
           error.code === "session_not_found"
         ) {
+          await clearServerRecoveryCookie();
           setErrors({
             form: "Сесія відновлення недійсна або закінчилася. Запросіть нове посилання.",
           });
@@ -196,12 +250,15 @@ export function ResetPasswordForm({ initialError = null }: ResetPasswordFormProp
         return;
       }
 
+      await clearServerRecoveryCookie();
+
       try {
         await supabase.auth.signOut?.();
       } catch {
         // Ignore signOut failures after password update succeeded.
       }
 
+      setConfirmedRecoveryUserId(null);
       setRecoveryState("success");
       setIsLoading(false);
       redirectTimerRef.current = setTimeout(() => {

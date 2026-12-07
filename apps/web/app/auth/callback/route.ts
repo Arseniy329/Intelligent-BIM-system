@@ -1,6 +1,12 @@
 import type { EmailOtpType } from "@supabase/supabase-js";
 import { NextResponse, type NextRequest } from "next/server";
 import { createClient } from "@/lib/supabase/server";
+import {
+  clearRecoveryCookie,
+  decodeJwtPayload,
+  hasRecoveryAmrClaim,
+  setRecoveryCookie,
+} from "@/lib/supabase/recovery-cookie";
 
 function callbackRedirect(destination: URL) {
   return NextResponse.redirect(destination, {
@@ -31,36 +37,77 @@ export async function GET(request: NextRequest) {
   const authError = searchParams.get("error");
   const fallbackPath = type === "recovery" ? "/reset-password" : "/upload";
   const nextDestination = safeNextUrl(searchParams.get("next"), origin, fallbackPath);
-  const isRecovery = nextDestination.pathname === "/reset-password" || type === "recovery";
+  const isRecoveryTarget =
+    nextDestination.pathname === "/reset-password" || type === "recovery";
 
-  if (!authError && code) {
+  function rejectCallback() {
+    const response = callbackRedirect(
+      new URL(isRecoveryTarget ? "/reset-password?error=invalid_link" : "/login?error=callback", origin),
+    );
+    clearRecoveryCookie(response);
+    return response;
+  }
+
+  if (authError) {
+    return rejectCallback();
+  }
+
+  if (code) {
     try {
       const supabase = await createClient();
-      const { error } = await supabase.auth.exchangeCodeForSession(code);
+      const { data, error } = await supabase.auth.exchangeCodeForSession(code);
 
-      if (!error) {
-        return callbackRedirect(nextDestination);
+      if (!error && data?.session?.user?.id) {
+        if (isRecoveryTarget) {
+          const jwtPayload = decodeJwtPayload(data.session.access_token);
+          if (!hasRecoveryAmrClaim(jwtPayload?.amr)) {
+            return rejectCallback();
+          }
+
+          const response = callbackRedirect(nextDestination);
+          setRecoveryCookie(response, data.session.user.id);
+          return response;
+        }
+
+        const response = callbackRedirect(nextDestination);
+        clearRecoveryCookie(response);
+        return response;
       }
     } catch {
       // The redirect below provides a generic error without exposing auth details.
     }
-  } else if (!authError && tokenHash && type) {
+  } else if (tokenHash && type) {
+    if (isRecoveryTarget && type !== "recovery") {
+      return rejectCallback();
+    }
+
     try {
       const supabase = await createClient();
-      const { error } = await supabase.auth.verifyOtp({
+      const { data, error } = await supabase.auth.verifyOtp({
         token_hash: tokenHash,
         type: type as EmailOtpType,
       });
 
       if (!error) {
-        return callbackRedirect(nextDestination);
+        if (type === "recovery") {
+          const userId = data?.user?.id ?? data?.session?.user?.id;
+          if (!userId) {
+            return rejectCallback();
+          }
+
+          const response = callbackRedirect(nextDestination);
+          setRecoveryCookie(response, userId);
+          return response;
+        }
+
+        const response = callbackRedirect(nextDestination);
+        clearRecoveryCookie(response);
+        return response;
       }
     } catch {
       // The redirect below provides a generic error without exposing auth details.
     }
   }
 
-  return callbackRedirect(
-    new URL(isRecovery ? "/reset-password?error=invalid_link" : "/login?error=callback", origin),
-  );
+  return rejectCallback();
 }
