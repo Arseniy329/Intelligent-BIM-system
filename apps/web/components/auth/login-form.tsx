@@ -1,19 +1,22 @@
 "use client";
-import { PasswordInput } from "./password-input";
-
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 import { createClient } from "@/lib/supabase/client";
+import {
+  authErrorAlertClassName,
+  authInputClassName,
+  authLinkClassName,
+  authPrimaryButtonClassName,
+  validateEmail,
+} from "./auth-shared";
+import { PasswordInput } from "./password-input";
 
 type LoginErrors = {
   email?: string;
   password?: string;
   form?: string;
 };
-
-const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const inputClassName =
-  "mt-2 block h-10 w-full rounded-lg border border-[var(--bim-color-input-border)] bg-[var(--bim-color-input-bg)] px-3 text-sm text-[var(--bim-color-input-text)] hover:border-[var(--bim-color-input-hover-border)] focus-visible:border-[var(--bim-color-border-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--bim-color-input-focus-ring)] aria-invalid:border-[var(--bim-color-input-error-border)] aria-invalid:hover:border-[var(--bim-color-input-error-border)]";
 
 export function LoginForm() {
   const router = useRouter();
@@ -30,10 +33,9 @@ export function LoginForm() {
     const normalizedEmail = email.trim();
     const nextErrors: LoginErrors = {};
 
-    if (!normalizedEmail) {
-      nextErrors.email = "Вкажіть адресу електронної пошти.";
-    } else if (!emailPattern.test(normalizedEmail)) {
-      nextErrors.email = "Вкажіть коректну адресу електронної пошти.";
+    const emailError = validateEmail(normalizedEmail);
+    if (emailError) {
+      nextErrors.email = emailError;
     }
 
     if (!password) {
@@ -97,7 +99,7 @@ export function LoginForm() {
           }}
           aria-invalid={Boolean(errors.email)}
           aria-describedby={errors.email ? "login-email-error" : undefined}
-          className={inputClassName}
+          className={authInputClassName}
         />
         {errors.email && (
           <p id="login-email-error" className="mt-2 text-sm text-[var(--bim-color-semantic-error)]">
@@ -107,9 +109,17 @@ export function LoginForm() {
       </div>
 
       <div>
-        <label htmlFor="login-password" className="block text-xs font-medium">
-          Пароль
-        </label>
+        <div className="flex items-center justify-between gap-2">
+          <label htmlFor="login-password" className="block text-xs font-medium">
+            Пароль
+          </label>
+          <Link
+            href="/forgot-password"
+            className={`text-xs ${authLinkClassName}`}
+          >
+            Забули пароль?
+          </Link>
+        </div>
         <PasswordInput
           id="login-password"
           name="password"
@@ -123,7 +133,7 @@ export function LoginForm() {
           }}
           aria-invalid={Boolean(errors.password)}
           aria-describedby={errors.password ? "login-password-error" : undefined}
-          className={inputClassName}
+          className={authInputClassName}
         />
         {errors.password && (
           <p id="login-password-error" className="mt-2 text-sm text-[var(--bim-color-semantic-error)]">
@@ -133,10 +143,7 @@ export function LoginForm() {
       </div>
 
       {errors.form && (
-        <p
-          role="alert"
-          className="rounded-lg border border-[var(--bim-color-semantic-error-border)] bg-[var(--bim-color-semantic-error-bg)] p-3 text-sm text-[var(--bim-color-semantic-error)]"
-        >
+        <p role="alert" className={authErrorAlertClassName}>
           {errors.form}
         </p>
       )}
@@ -144,7 +151,7 @@ export function LoginForm() {
       <button
         type="submit"
         disabled={isLoading}
-        className="flex h-10 w-full items-center justify-center rounded-lg bg-[var(--bim-color-button-primary-bg)] px-4 text-sm font-medium text-[var(--bim-color-button-primary-text)] hover:bg-[var(--bim-color-button-primary-hover-bg)] active:bg-[var(--bim-color-button-primary-pressed-bg)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--bim-color-border-focus)] disabled:cursor-not-allowed disabled:bg-[var(--bim-color-button-disabled-bg)] disabled:text-[var(--bim-color-button-disabled-text)]"
+        className={authPrimaryButtonClassName}
       >
         {isLoading ? "Входимо…" : "Увійти"}
       </button>
