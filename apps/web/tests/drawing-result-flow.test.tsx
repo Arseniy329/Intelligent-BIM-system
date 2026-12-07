@@ -7,6 +7,7 @@ import type { DrawingResult } from "@bim/contracts";
 import example from "../../../packages/contracts/examples/drawing-result.json";
 import { DrawingDetail } from "@/components/drawing/drawing-detail";
 import type { DrawingViewerProps } from "@/components/drawing/drawing-viewer";
+vi.mock("@/lib/drawing/plan-features-api", () => ({ planFeaturesApi: { zones: async () => [], exits: async () => [] } }));
 
 const { viewer } = vi.hoisted(() => ({ viewer: vi.fn() }));
 vi.mock("@/components/drawing/drawing-viewer", () => ({
@@ -48,6 +49,7 @@ beforeEach(() => {
   fetchMock.mockReset().mockImplementation(async (input: URL | string, init?: RequestInit) => {
     const url = new URL(String(input));
     calls.push(`${init?.method ?? "GET"} ${url.pathname}`);
+    if (url.pathname.endsWith("/findings")) return Response.json([]);
     if (url.pathname.endsWith("/process")) { current = rooms; return Response.json({ drawing_id: id, status: "processing" }); }
     if (url.pathname.endsWith("/place")) {
       if (placeFailure) return Response.json({ detail: "private SQL diagnostic token=secret" }, { status: placeFailure });
@@ -76,13 +78,15 @@ it("runs GET → process → GET rooms → place → GET devices without reloadi
   await screen.findByText("Приміщень: 1 · Сповіщувачів: 2");
   expect(viewer.mock.lastCall?.[0]).toMatchObject({ rooms: result.rooms, devices: result.devices, url: source });
   expect(screen.getByTestId("viewer")).toBe(canvas);
-  expect(calls).toEqual([
+  await waitFor(() => expect(calls).toEqual([
     `GET /api/v1/drawings/${id}`, `POST /api/v1/drawings/${id}/process`, `GET /api/v1/drawings/${id}`,
     `POST /api/v1/drawings/${id}/place`, `GET /api/v1/drawings/${id}`,
-  ]);
+    `GET /api/v1/drawings/${id}/findings`,
+  ]));
   await waitFor(() => expect(screen.getByRole("button", { name: "Оновити стан" })).toBeEnabled());
   fireEvent.click(screen.getByRole("button", { name: "Оновити стан" }));
-  await waitFor(() => expect(calls).toHaveLength(6));
+  await waitFor(() => expect(calls).toHaveLength(8));
+  expect(calls.slice(-2)).toEqual([`GET /api/v1/drawings/${id}`, `GET /api/v1/drawings/${id}/findings`]);
   expect(viewer.mock.lastCall?.[0].rooms).toHaveLength(1);
   expect(viewer.mock.lastCall?.[0].devices).toHaveLength(2);
 });
@@ -95,7 +99,7 @@ it("reopens results without POST and requires confirmation before replacing room
   fireEvent.click(screen.getByRole("button", { name: "Обробити повторно" }));
   expect(screen.getByText(/перезапише приміщення/)).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Скасувати" }));
-  expect(calls).toHaveLength(1);
+  await waitFor(() => expect(calls).toEqual([`GET /api/v1/drawings/${id}`, `GET /api/v1/drawings/${id}/findings`]));
   fireEvent.click(screen.getByRole("button", { name: "Обробити повторно" }));
   fireEvent.click(screen.getByRole("button", { name: "Підтвердити повторну обробку" }));
   await screen.findByText("Приміщень: 1 · Сповіщувачів: 0");
@@ -158,4 +162,100 @@ it("does not place or report success for an empty room result", async () => {
   await screen.findByText("Приміщень не знайдено.");
   expect(screen.getByRole("button", { name: "Розмістити" })).toBeDisabled();
   expect(screen.getByRole("button", { name: "Завантажити DXF результату" })).toBeDisabled();
+});
+
+it("DR-05: shows explicit «Повторити обробку» and «Замінити файл» recovery on failed drawing, retries process, handles retry errors, and invalidates cache", async () => {
+  current = {
+    ...rooms,
+    drawing: {
+      ...rooms.drawing,
+      status: "error",
+      errorMessage: "CADParsingError",
+    },
+    rooms: [],
+    devices: [],
+  };
+  let processAttempt = 0;
+  let resolveSecondRetry!: (value: Response) => void;
+  fetchMock.mockImplementation(async (input: URL | string, init?: RequestInit) => {
+    const url = new URL(String(input));
+    calls.push(`${init?.method ?? "GET"} ${url.pathname}`);
+    if (url.pathname.endsWith("/findings")) return Response.json([]);
+    if (url.pathname.endsWith("/process")) {
+      processAttempt += 1;
+      if (processAttempt === 1) {
+        return Response.json({ detail: "Temporary backend error" }, { status: 500 });
+      }
+      return new Promise<Response>((resolve) => {
+        resolveSecondRetry = resolve;
+      });
+    }
+    return Response.json(current);
+  });
+
+  mount();
+
+  const retryButton = await screen.findByRole("button", { name: "Повторити обробку" });
+  expect(screen.getByText(/Не вдалося прочитати DXF/)).toBeInTheDocument();
+  expect(screen.getByText(/«Замінити файл»/)).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "Замінити файл" })).toHaveAttribute("href", "/upload");
+  expect(screen.getByRole("link", { name: "Завантажити новий файл" })).toHaveAttribute("href", "/upload");
+
+  // First retry fails with 500 -> shows error alert and invalidates detail query
+  fireEvent.click(retryButton);
+  await screen.findByText(/Сервер не зміг виконати запит/);
+  await waitFor(() =>
+    expect(calls.filter((c) => c === `GET /api/v1/drawings/${id}`).length).toBeGreaterThanOrEqual(2),
+  );
+
+  // Second retry shows pending state, then succeeds and refreshes rooms
+  fireEvent.click(screen.getByRole("button", { name: "Повторити обробку" }));
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "Повторна обробка…" })).toBeDisabled(),
+  );
+  current = rooms;
+  await act(async () => {
+    resolveSecondRetry(Response.json({ drawing_id: id, status: "processing" }));
+  });
+
+  await screen.findByText("Приміщень: 1 · Сповіщувачів: 0");
+  expect(screen.queryByRole("button", { name: "Повторити обробку" })).not.toBeInTheDocument();
+});
+
+it("DR-05 regression: requires reprocessing confirmation when failed drawing has saved rooms", async () => {
+  current = {
+    ...rooms,
+    drawing: {
+      ...rooms.drawing,
+      status: "error",
+      errorMessage: "CADParsingError",
+    },
+  };
+  mount();
+
+  const retryButton = await screen.findByRole("button", { name: "Повторити обробку" });
+  expect(screen.getByText("Приміщень: 1 · Сповіщувачів: 0")).toBeInTheDocument();
+
+  // Clicking «Повторити обробку» must open the confirmation dialog without sending POST /process
+  fireEvent.click(retryButton);
+  expect(screen.getByRole("group", { name: "Повторна обробка" })).toBeInTheDocument();
+  expect(screen.getByText(/Повторна обробка перезапише приміщення/)).toBeInTheDocument();
+  expect(calls.filter((c) => c.startsWith("POST"))).toHaveLength(0);
+
+  // Cancelling must send zero POST /process requests
+  fireEvent.click(screen.getByRole("button", { name: "Скасувати" }));
+  expect(screen.queryByRole("group", { name: "Повторна обробка" })).not.toBeInTheDocument();
+  expect(calls.filter((c) => c.startsWith("POST"))).toHaveLength(0);
+
+  // Re-open and confirm -> sends exactly one POST /process request
+  fireEvent.click(screen.getByRole("button", { name: "Повторити обробку" }));
+  current = rooms;
+  fireEvent.click(screen.getByRole("button", { name: "Підтвердити повторну обробку" }));
+
+  await waitFor(() =>
+    expect(calls.filter((c) => c === `POST /api/v1/drawings/${id}/process`)).toHaveLength(1),
+  );
+  await waitFor(() =>
+    expect(screen.queryByRole("button", { name: "Повторити обробку" })).not.toBeInTheDocument(),
+  );
 });

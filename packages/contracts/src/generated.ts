@@ -17,6 +17,8 @@ export type RoomPolygon = [Point, Point, Point, ...Point[]];
  */
 export type RequestedDrawingUnits = "mm" | "m" | "from_file";
 export type ProcessingJobStatus = "queued" | "processing" | "completed" | "failed";
+export type FindingSeverity = "critical" | "warning" | "insufficient_data" | "rule_conflict";
+export type FindingRuleStatus = "verified" | "needs_review";
 
 /**
  * Спільні контракти вебклієнта й API
@@ -36,6 +38,7 @@ export interface BimContracts {
   drawingResult?: DrawingResult;
   processingJob?: ProcessingJob;
   rule?: Rule;
+  finding?: Finding;
 }
 export interface Drawing {
   id: string;
@@ -85,6 +88,22 @@ export interface Room {
   polygon: [Point, Point, Point, ...Point[]];
   source?: "auto" | "fire_rooms" | "manual";
   confirmed?: boolean;
+  /**
+   * Статус верифікації або розміщення правила для приміщення
+   */
+  rule_status?: "verified" | "needs_review" | "review_needed" | "insufficient_data" | null;
+  /**
+   * Причина пропуску розміщення або невизначеності правила
+   */
+  rule_reason?: string | null;
+  /**
+   * Аліас для rule_status (camelCase)
+   */
+  ruleStatus?: "verified" | "needs_review" | "review_needed" | "insufficient_data" | null;
+  /**
+   * Аліас для rule_reason (camelCase)
+   */
+  ruleReason?: string | null;
 }
 /**
  * Координата у двовимірній світовій системі DXF (WCS): початок (0, 0), +X праворуч, +Y вгору. Значення передаються без масштабування в одиницях Drawing.resolvedUnits; перетворення для Canvas/SVG виконує лише клієнт.
@@ -133,15 +152,19 @@ export interface Device {
    * Ідентифікатор кімнати або null для коридорів і нерозпізнаних зон
    */
   roomId: string | null;
-  type: "smoke_detector" | "heat_detector" | "sounder" | "manual_call_point";
+  type: "smoke_detector" | "heat_detector" | "sounder" | "manual_call_point" | "facp";
   position: Point;
   layer: string;
+  /**
+   * Ідентифікатор застосованого правила (devices.rule_id → GET /rules items[].id). null або відсутнє — правило невідоме або прилад додано вручну.
+   */
+  ruleId?: string | null;
 }
 /**
- * Тіло POST /drawings/{id}/devices — пристрій, доданий вручну. Шар завжди SYS_FIRE_SENSORS. roomId — приміщення того самого креслення або null.
+ * Тіло POST /drawings/{id}/devices — пристрій, доданий вручну. Шар визначається типом пристрою (наприклад, SYS_FIRE_SENSORS для димових/теплових, SYS_FIRE_FACP для ПКП). roomId — приміщення того самого креслення або null.
  */
 export interface DeviceCreateRequest {
-  type: "smoke_detector" | "heat_detector" | "sounder" | "manual_call_point";
+  type: "smoke_detector" | "heat_detector" | "sounder" | "manual_call_point" | "facp";
   position: Point;
   roomId?: string | null;
 }
@@ -149,7 +172,7 @@ export interface DeviceCreateRequest {
  * Тіло PATCH /devices/{id}. Потрібне хоча б одне поле. roomId: null відв'язує пристрій від приміщення.
  */
 export interface DeviceUpdateRequest {
-  type?: "smoke_detector" | "heat_detector" | "sounder" | "manual_call_point";
+  type?: "smoke_detector" | "heat_detector" | "sounder" | "manual_call_point" | "facp";
   position?: Point;
   roomId?: string | null;
 }
@@ -207,7 +230,7 @@ export interface Rule {
   id: string;
   ruleId: string;
   name: string;
-  deviceType: "smoke_detector" | "heat_detector" | "sounder" | "manual_call_point";
+  deviceType: "smoke_detector" | "heat_detector" | "sounder" | "manual_call_point" | "facp";
   roomTypes: string[];
   minHeightM: number | null;
   maxHeightM: number | null;
@@ -225,4 +248,31 @@ export interface Rule {
   clause: string | null;
   sourceUrl: string | null;
   verificationStatus: "verified" | "needs_review";
+}
+/**
+ * Порушення або попередження за результатами перевірки розміщення приладів пожежної безпеки.
+ */
+export interface Finding {
+  id: string;
+  drawingId: string;
+  roomId: string | null;
+  deviceId: string | null;
+  /**
+   * Ідентифікатор правила (public.rules.id), на яке посилається знахідка, або null.
+   */
+  ruleId: string | null;
+  severity: FindingSeverity;
+  message: string;
+  document: string | null;
+  /**
+   * Пункт нормативного документа; null, якщо правило не звірено або відсутнє.
+   */
+  clause: string | null;
+  ruleStatus: FindingRuleStatus | null;
+  conflictDetails?: {
+    [k: string]: unknown;
+  } | null;
+  details?: {
+    [k: string]: unknown;
+  } | null;
 }

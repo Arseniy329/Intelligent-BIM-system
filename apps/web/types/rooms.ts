@@ -18,7 +18,23 @@ export type RoomConfirmationStatus = "confirmed" | "unconfirmed";
 
 export type RoomCompletenessStatus = "sufficient" | "insufficient";
 
-export type RuleVerificationStatus = "verified" | "needs_review" | "review_needed";
+export type RuleVerificationStatus =
+  | "verified"
+  | "needs_review"
+  | "review_needed"
+  | "insufficient_data";
+
+export type RuleStatus = RuleVerificationStatus;
+
+/**
+ * Returns true when the given status represents a rule that could not be
+ * evaluated because required room data is missing.
+ */
+export function isInsufficientDataStatus(
+  status: string | null | undefined
+): boolean {
+  return status === "insufficient_data";
+}
 
 export interface RoomPoint {
   x: number;
@@ -40,6 +56,119 @@ export interface Room {
   polygon?: RoomPoint[];
   hasUnsavedChanges?: boolean;
   isDirty?: boolean;
+  ruleStatus?: RuleVerificationStatus | null;
+  rule_status?: RuleVerificationStatus | null;
+  ruleReason?: string | null;
+  rule_reason?: string | null;
+  reason?: string | null;
+  status_reason?: string | null;
+}
+
+export const RULE_STATUS_VALUES: readonly RuleVerificationStatus[] = [
+  "verified",
+  "needs_review",
+  "review_needed",
+  "insufficient_data",
+];
+
+/**
+ * Returns typed verification/placement status and explicit reason for a room.
+ * Distinctly separates local input completeness (e.g. missing height) from server
+ * evaluation results, and ensures complete input is NOT auto-marked verified.
+ */
+export function getRoomRuleStatusAndReason(room: Room): {
+  status: RuleVerificationStatus;
+  reason: string | null;
+} {
+  // 1. Local input completeness checks:
+  const heightMissing =
+    room.height == null || room.height <= 0 || !Number.isFinite(room.height);
+  const typeVal = room.roomType ?? room.type;
+  const typeMissing = !typeVal || typeVal.trim() === "" || typeVal === "unknown";
+
+  if (heightMissing && typeMissing) {
+    return { status: "insufficient_data", reason: "Не введено висоту та тип" };
+  }
+  if (heightMissing) {
+    return { status: "insufficient_data", reason: "Не введено висоту" };
+  }
+  if (typeMissing) {
+    return { status: "insufficient_data", reason: "Не обрано тип приміщення" };
+  }
+
+  // 2. Room input data is complete. Server status and reason are authoritative:
+  const rawRecord = room as unknown as Record<string, unknown>;
+  const rawStatus =
+    room.ruleStatus ??
+    room.rule_status ??
+    rawRecord.review_status ??
+    rawRecord.reviewStatus ??
+    null;
+
+  const rawReason =
+    room.ruleReason ??
+    room.rule_reason ??
+    room.reason ??
+    room.status_reason ??
+    rawRecord.statusReason ??
+    rawRecord.ruleReason ??
+    null;
+
+  if (
+    rawStatus &&
+    RULE_STATUS_VALUES.includes(rawStatus as RuleVerificationStatus)
+  ) {
+    return {
+      status: rawStatus as RuleVerificationStatus,
+      reason: typeof rawReason === "string" ? rawReason : null,
+    };
+  }
+
+  if (typeof rawReason === "string" && rawReason.trim().length > 0) {
+    return {
+      status: "insufficient_data",
+      reason: rawReason.trim(),
+    };
+  }
+
+  // 3. Complete input, but rule evaluation has not succeeded or been confirmed:
+  // MUST NOT automatically mark as verified!
+  return {
+    status: "needs_review",
+    reason: null,
+  };
+}
+
+/**
+ * Room row shape rendered in the rooms table and drawing detail panels.
+ */
+export type RoomListItem = Room;
+export type RoomRow = Room;
+export type RoomWithRules = Room;
+
+export const MISSING_ZONE_HEIGHT_TEXT = "недостатньо даних";
+
+/**
+ * A part of a room with its own ceiling height (BIM-73 / BIM-185).
+ * Zones are stored as children of the room; `height` is the zone ceiling
+ * height in metres and is empty until the engineer enters a valid value.
+ */
+export interface RoomZone {
+  id: string;
+  name: string;
+  height?: number | null;
+  roomId?: string;
+  drawingId?: string;
+  area?: number;
+  polygon?: RoomPoint[];
+}
+
+/**
+ * A room with its zones embedded, so the rooms table can render one row per
+ * zone directly under the parent room without a separate lookup.
+ */
+export interface RoomWithZones extends Room {
+  zones?: RoomZone[];
 }
 
 export const BLOCKING_REASONS = {
@@ -104,7 +233,8 @@ export function getRoomConfirmationStatus(room: Room): RoomConfirmationStatus {
  */
 export function getRoomBlockingReasons(
   rooms: Room[],
-  options?: RoomBlockingReasonsOptions | boolean
+  options?: RoomBlockingReasonsOptions | boolean,
+  zonedRoomIds: ReadonlySet<string> = new Set()
 ): string[] {
   const reasons: string[] = [];
 
@@ -138,7 +268,11 @@ export function getRoomBlockingReasons(
   }
 
   // Priority 3: Rooms missing type or height (? Недостатньо даних)
-  const hasIncomplete = rooms.some((room) => !isRoomDataComplete(room));
+  // BIM-73 uses zone heights instead of the parent height. Missing zone heights
+  // are reported by /place, which can still place devices in the other zones.
+  const hasIncomplete = rooms.some((room) => room.id && zonedRoomIds.has(room.id)
+    ? !room.roomType?.trim() || room.roomType === "unknown"
+    : !isRoomDataComplete(room));
   if (hasIncomplete) {
     reasons.push(BLOCKING_REASONS.INCOMPLETE_DATA);
   }
@@ -265,6 +399,24 @@ export function mapContractRoomToRoom(
     contractRoom.confirmed ?? contractRoom.isConfirmed ?? false
   );
 
+  const raw = contractRoom as unknown as Record<string, unknown>;
+  const rawStatus =
+    contractRoom.ruleStatus ??
+    contractRoom.rule_status ??
+    (raw.review_status as RuleVerificationStatus | undefined) ??
+    (raw.reviewStatus as RuleVerificationStatus | undefined) ??
+    (raw.status as RuleVerificationStatus | undefined) ??
+    null;
+
+  const rawReason =
+    contractRoom.ruleReason ??
+    contractRoom.rule_reason ??
+    (raw.reason as string | undefined) ??
+    (raw.status_reason as string | undefined) ??
+    (raw.statusReason as string | undefined) ??
+    (raw.ruleReason as string | undefined) ??
+    null;
+
   return {
     id: contractRoom.id,
     drawingId: contractRoom.drawingId,
@@ -278,5 +430,11 @@ export function mapContractRoomToRoom(
     isConfirmed,
     status: isConfirmed ? "confirmed" : "unconfirmed",
     polygon: contractRoom.polygon ?? [],
+    ruleStatus: rawStatus,
+    rule_status: rawStatus,
+    ruleReason: rawReason,
+    rule_reason: rawReason,
+    reason: rawReason,
+    status_reason: rawReason,
   };
 }
