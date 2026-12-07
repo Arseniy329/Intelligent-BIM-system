@@ -59,7 +59,7 @@ export async function POST(request: NextRequest) {
         { userId },
         { headers: { "Cache-Control": "private, no-store" } },
       );
-      if (!setRecoveryCookie(response, userId, sessionFingerprint)) {
+      if (!setRecoveryCookie(response, userId, sessionFingerprint, "otp_recovery")) {
         return unauthorizedRecovery();
       }
       return response;
@@ -88,7 +88,7 @@ export async function POST(request: NextRequest) {
       { userId },
       { headers: { "Cache-Control": "private, no-store" } },
     );
-    if (!setRecoveryCookie(response, userId, sessionFingerprint)) {
+    if (!setRecoveryCookie(response, userId, sessionFingerprint, "pkce_recovery")) {
       return unauthorizedRecovery();
     }
     return response;

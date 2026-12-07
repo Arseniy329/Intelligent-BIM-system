@@ -67,7 +67,7 @@ export async function GET(request: NextRequest) {
           }
 
           const response = callbackRedirect(nextDestination);
-          if (!setRecoveryCookie(response, data.session.user.id, sessionFingerprint)) {
+          if (!setRecoveryCookie(response, data.session.user.id, sessionFingerprint, "pkce_recovery")) {
             return rejectCallback();
           }
           return response;
@@ -101,7 +101,7 @@ export async function GET(request: NextRequest) {
           }
 
           const response = callbackRedirect(nextDestination);
-          if (!setRecoveryCookie(response, userId, sessionFingerprint)) {
+          if (!setRecoveryCookie(response, userId, sessionFingerprint, "otp_recovery")) {
             return rejectCallback();
           }
           return response;

@@ -10,6 +10,7 @@ import { ResetPasswordForm } from "@/components/auth/reset-password-form";
 import ForgotPasswordPage from "@/app/(auth)/forgot-password/page";
 import LoginPage from "@/app/(auth)/login/page";
 import ResetPasswordPage from "@/app/reset-password/page";
+import { GET as authCallbackGet } from "@/app/auth/callback/route";
 import { POST as clearRecoveryPost } from "@/app/auth/recovery/clear/route";
 import { POST as confirmRecoveryPost } from "@/app/auth/recovery/confirm/route";
 import { POST as resetPasswordPost } from "@/app/auth/reset-password/route";
@@ -437,7 +438,12 @@ describe("Password Reset Flow (BIM-281)", () => {
         amrMethod: "recovery",
       });
       const fingerprint = computeSessionFingerprint(recoverySession)!;
-      activeRecoveryCookie = createRecoveryCookieValue("user-recovery-456", fingerprint, baseTime)!;
+      activeRecoveryCookie = createRecoveryCookieValue(
+        "user-recovery-456",
+        fingerprint,
+        "pkce_recovery",
+        baseTime,
+      )!;
 
       serverGetUserMock.mockResolvedValue({
         data: { user: { id: "user-recovery-456" } },
@@ -478,7 +484,11 @@ describe("Password Reset Flow (BIM-281)", () => {
         amrMethod: "recovery",
       });
       const fingerprint = computeSessionFingerprint(recoverySession)!;
-      activeRecoveryCookie = createRecoveryCookieValue("user-recovery-456", fingerprint)!;
+      activeRecoveryCookie = createRecoveryCookieValue(
+        "user-recovery-456",
+        fingerprint,
+        "pkce_recovery",
+      )!;
 
       serverGetUserMock.mockResolvedValue({
         data: { user: { id: "user-recovery-456" } },
@@ -525,7 +535,11 @@ describe("Password Reset Flow (BIM-281)", () => {
       cleanup();
 
       // Case 2: Re-open with valid cookie, then swap to a regular non-recovery login session for the SAME user
-      activeRecoveryCookie = createRecoveryCookieValue("user-recovery-456", fingerprint)!;
+      activeRecoveryCookie = createRecoveryCookieValue(
+        "user-recovery-456",
+        fingerprint,
+        "pkce_recovery",
+      )!;
       serverGetUserMock.mockResolvedValue({
         data: { user: { id: "user-recovery-456" } },
         error: null,
@@ -572,7 +586,11 @@ describe("Password Reset Flow (BIM-281)", () => {
         amrMethod: "recovery",
       });
       const fingerprint = computeSessionFingerprint(recoverySession)!;
-      activeRecoveryCookie = createRecoveryCookieValue("user-recovery-456", fingerprint)!;
+      activeRecoveryCookie = createRecoveryCookieValue(
+        "user-recovery-456",
+        fingerprint,
+        "pkce_recovery",
+      )!;
 
       serverGetUserMock.mockResolvedValue({
         data: { user: { id: "user-recovery-456" } },
@@ -679,6 +697,114 @@ describe("Password Reset Flow (BIM-281)", () => {
       });
     });
 
+    it("completes full token_hash flow (GET /auth/callback -> ResetPasswordPage -> POST /auth/reset-password) with amr: 'otp' session", async () => {
+      const otpRecoverySession = makeFakeSession({
+        userId: "user-recovery-456",
+        sessionId: "sess-otp-e2e-1",
+        amrMethod: "otp",
+      });
+      serverVerifyOtpMock.mockResolvedValue({
+        data: { user: { id: "user-recovery-456" }, session: otpRecoverySession },
+        error: null,
+      });
+
+      // Step 1: Callback exchanges token_hash with type=recovery and receives amr: "otp" session
+      const callbackRes = await authCallbackGet(
+        new NextRequest(
+          "https://app.example.com/auth/callback?token_hash=otp-rec-hash&type=recovery",
+        ),
+      );
+      expect(callbackRes.status).toBe(307);
+      expect(callbackRes.headers.get("location")).toBe("https://app.example.com/reset-password");
+      setActiveCookieFromResponse(callbackRes);
+      expect(activeRecoveryCookie).toBeDefined();
+
+      // Step 2: ResetPasswordPage validates cookie + active amr: "otp" recovery session
+      serverGetUserMock.mockResolvedValue({
+        data: { user: { id: "user-recovery-456" } },
+        error: null,
+      });
+      serverGetSessionMock.mockResolvedValue({
+        data: { session: otpRecoverySession },
+        error: null,
+      });
+      serverUpdateUserMock.mockResolvedValue({
+        data: { user: { id: "user-recovery-456" } },
+        error: null,
+      });
+
+      const page = await ResetPasswordPage({ searchParams: Promise.resolve({}) });
+      render(page);
+
+      expect(screen.getByLabelText("Новий пароль")).toBeInTheDocument();
+
+      // Step 3: Submit new password through POST /auth/reset-password
+      fireEvent.change(screen.getByLabelText("Новий пароль"), {
+        target: { value: "NewSecurePass123" },
+      });
+      fireEvent.change(screen.getByLabelText("Підтвердіть пароль"), {
+        target: { value: "NewSecurePass123" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Зберегти новий пароль" }));
+
+      await waitFor(() => {
+        expect(serverUpdateUserMock).toHaveBeenCalledWith({ password: "NewSecurePass123" });
+        expect(serverSignOutMock).toHaveBeenCalled();
+        expect(activeRecoveryCookie).toBeUndefined();
+        expect(screen.getByRole("status")).toHaveTextContent(
+          "Пароль успішно оновлено. Зараз ви будете перенаправлені на сторінку входу.",
+        );
+      });
+    });
+
+    it("supports direct ?token_hash=...&type=recovery via POST /auth/recovery/confirm with amr: 'otp' session", async () => {
+      const otpRecoverySession = makeFakeSession({
+        userId: "user-recovery-456",
+        sessionId: "sess-direct-otp-1",
+        amrMethod: "otp",
+      });
+      window.history.replaceState({}, "", "/reset-password?token_hash=direct-hash&type=recovery");
+      serverVerifyOtpMock.mockResolvedValue({
+        data: { user: { id: "user-recovery-456" }, session: otpRecoverySession },
+        error: null,
+      });
+      serverGetUserMock.mockResolvedValue({
+        data: { user: { id: "user-recovery-456" } },
+        error: null,
+      });
+      serverGetSessionMock.mockResolvedValue({
+        data: { session: otpRecoverySession },
+        error: null,
+      });
+      serverUpdateUserMock.mockResolvedValue({
+        data: { user: { id: "user-recovery-456" } },
+        error: null,
+      });
+
+      render(<ResetPasswordForm />);
+
+      await waitFor(() => {
+        expect(serverVerifyOtpMock).toHaveBeenCalledWith({
+          token_hash: "direct-hash",
+          type: "recovery",
+        });
+        expect(screen.getByLabelText("Новий пароль")).toBeInTheDocument();
+      });
+
+      fireEvent.change(screen.getByLabelText("Новий пароль"), {
+        target: { value: "NewSecurePass123" },
+      });
+      fireEvent.change(screen.getByLabelText("Підтвердіть пароль"), {
+        target: { value: "NewSecurePass123" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Зберегти новий пароль" }));
+
+      await waitFor(() => {
+        expect(serverUpdateUserMock).toHaveBeenCalledWith({ password: "NewSecurePass123" });
+        expect(activeRecoveryCookie).toBeUndefined();
+      });
+    });
+
     it("rejects non-recovery hash tokens (type=magiclink) and shows Ukrainian error on same_password", async () => {
       window.history.replaceState(
         {},
@@ -704,7 +830,11 @@ describe("Password Reset Flow (BIM-281)", () => {
         amrMethod: "recovery",
       });
       const fingerprint = computeSessionFingerprint(recoverySession)!;
-      activeRecoveryCookie = createRecoveryCookieValue("user-recovery-456", fingerprint)!;
+      activeRecoveryCookie = createRecoveryCookieValue(
+        "user-recovery-456",
+        fingerprint,
+        "pkce_recovery",
+      )!;
 
       serverGetUserMock.mockResolvedValue({
         data: { user: { id: "user-recovery-456" } },

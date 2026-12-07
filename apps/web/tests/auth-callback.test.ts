@@ -3,6 +3,7 @@ import { NextRequest } from "next/server";
 import { GET } from "@/app/auth/callback/route";
 import { POST as clearRecoveryPost } from "@/app/auth/recovery/clear/route";
 import { POST as confirmRecoveryPost } from "@/app/auth/recovery/confirm/route";
+import { POST as resetPasswordPost } from "@/app/auth/reset-password/route";
 import {
   RECOVERY_COOKIE_NAME,
   computeSessionFingerprint,
@@ -15,11 +16,15 @@ const {
   verifyOtpMock,
   serverGetUserMock,
   serverGetSessionMock,
+  serverUpdateUserMock,
+  serverSignOutMock,
 } = vi.hoisted(() => ({
   exchangeCodeForSessionMock: vi.fn(),
   verifyOtpMock: vi.fn(),
   serverGetUserMock: vi.fn(),
   serverGetSessionMock: vi.fn(),
+  serverUpdateUserMock: vi.fn(),
+  serverSignOutMock: vi.fn(),
 }));
 
 vi.mock("@/lib/supabase/server", () => ({
@@ -29,6 +34,8 @@ vi.mock("@/lib/supabase/server", () => ({
       verifyOtp: verifyOtpMock,
       getUser: serverGetUserMock,
       getSession: serverGetSessionMock,
+      updateUser: serverUpdateUserMock,
+      signOut: serverSignOutMock,
     },
   }),
 }));
@@ -64,6 +71,7 @@ describe("GET /auth/callback & strict recovery secret security", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     process.env.AUTH_RECOVERY_COOKIE_SECRET = "test-only-recovery-hmac-secret";
+    serverSignOutMock.mockResolvedValue({ error: null });
   });
 
   afterEach(() => {
@@ -80,8 +88,17 @@ describe("GET /auth/callback & strict recovery secret security", () => {
       sessionId: "sess-rec-1",
       amrMethod: "recovery",
     });
+    const otpRecoverySession = makeFakeSession({
+      userId: "user-recovery-456",
+      sessionId: "sess-otp-rec-1",
+      amrMethod: "otp",
+    });
     const fingerprint = computeSessionFingerprint(recoverySession)!;
-    const previouslySigned = createRecoveryCookieValue("user-recovery-456", fingerprint);
+    const previouslySigned = createRecoveryCookieValue(
+      "user-recovery-456",
+      fingerprint,
+      "pkce_recovery",
+    );
     expect(previouslySigned).not.toBeNull();
 
     for (const badSecret of [undefined, "", "   "]) {
@@ -91,7 +108,9 @@ describe("GET /auth/callback & strict recovery secret security", () => {
         process.env.AUTH_RECOVERY_COOKIE_SECRET = badSecret;
       }
 
-      expect(createRecoveryCookieValue("user-recovery-456", fingerprint)).toBeNull();
+      expect(
+        createRecoveryCookieValue("user-recovery-456", fingerprint, "pkce_recovery"),
+      ).toBeNull();
       expect(verifyRecoveryCookieValue(previouslySigned)).toBeNull();
 
       // Recovery PKCE callback must fail closed and NOT set recovery cookie
@@ -113,7 +132,7 @@ describe("GET /auth/callback & strict recovery secret security", () => {
 
       // Recovery OTP callback must also fail closed
       verifyOtpMock.mockResolvedValueOnce({
-        data: { user: { id: "user-recovery-456" }, session: recoverySession },
+        data: { user: { id: "user-recovery-456" }, session: otpRecoverySession },
         error: null,
       });
       const otpRecoveryRes = await GET(
@@ -146,7 +165,7 @@ describe("GET /auth/callback & strict recovery secret security", () => {
     }
   });
 
-  it("sets httpOnly recovery cookie bound to verified user.id and session fingerprint on recovery PKCE callback", async () => {
+  it("sets httpOnly recovery cookie with pkce_recovery grant on recovery PKCE callback", async () => {
     const recoverySession = makeFakeSession({
       userId: "user-recovery-456",
       sessionId: "sess-rec-1",
@@ -175,6 +194,7 @@ describe("GET /auth/callback & strict recovery secret security", () => {
 
     const verified = verifyRecoveryCookieValue(cookie?.value);
     expect(verified?.userId).toBe("user-recovery-456");
+    expect(verified?.grant).toBe("pkce_recovery");
     expect(verified?.sessionFingerprint).toBe(computeSessionFingerprint(recoverySession));
   });
 
@@ -229,32 +249,129 @@ describe("GET /auth/callback & strict recovery secret security", () => {
     expect(verifyRecoveryCookieValue(response.cookies.get(RECOVERY_COOKIE_NAME)?.value)).toBeNull();
   });
 
-  it("verifies token_hash for type=recovery, sets recovery cookie, and redirects to /reset-password", async () => {
-    const recoverySession = makeFakeSession({
+  it("completes token_hash recovery flow end-to-end when Supabase verifyOtp issues an amr: 'otp' session", async () => {
+    // Real Supabase verifyOtp(type: "recovery") sets amr to [{ method: "otp", timestamp }]
+    const otpRecoverySession = makeFakeSession({
       userId: "user-recovery-456",
-      sessionId: "sess-otp-1",
-      amrMethod: "recovery",
+      sessionId: "sess-otp-recovery-1",
+      amrMethod: "otp",
     });
     verifyOtpMock.mockResolvedValue({
-      data: { user: { id: "user-recovery-456" }, session: recoverySession },
+      data: { user: { id: "user-recovery-456" }, session: otpRecoverySession },
       error: null,
     });
 
-    const request = new NextRequest(
-      "https://app.example.com/auth/callback?token_hash=hash-123&type=recovery",
+    const callbackResponse = await GET(
+      new NextRequest(
+        "https://app.example.com/auth/callback?token_hash=hash-recovery-1&type=recovery",
+      ),
     );
-    const response = await GET(request);
 
     expect(verifyOtpMock).toHaveBeenCalledWith({
-      token_hash: "hash-123",
+      token_hash: "hash-recovery-1",
       type: "recovery",
     });
-    expect(response.status).toBe(307);
-    expect(response.headers.get("location")).toBe("https://app.example.com/reset-password");
+    expect(callbackResponse.status).toBe(307);
+    expect(callbackResponse.headers.get("location")).toBe("https://app.example.com/reset-password");
 
-    const cookie = response.cookies.get(RECOVERY_COOKIE_NAME);
+    const cookie = callbackResponse.cookies.get(RECOVERY_COOKIE_NAME);
     expect(cookie?.httpOnly).toBe(true);
-    expect(verifyRecoveryCookieValue(cookie?.value)?.userId).toBe("user-recovery-456");
+    const verified = verifyRecoveryCookieValue(cookie?.value);
+    expect(verified?.userId).toBe("user-recovery-456");
+    expect(verified?.grant).toBe("otp_recovery");
+
+    // Step 2: Submit new password to POST /auth/reset-password with the exact minted cookie & amr: 'otp' session
+    serverGetUserMock.mockResolvedValue({
+      data: { user: { id: "user-recovery-456" } },
+      error: null,
+    });
+    serverGetSessionMock.mockResolvedValue({
+      data: { session: otpRecoverySession },
+      error: null,
+    });
+    serverUpdateUserMock.mockResolvedValue({
+      data: { user: { id: "user-recovery-456" } },
+      error: null,
+    });
+
+    const resetResponse = await resetPasswordPost(
+      new NextRequest("https://app.example.com/auth/reset-password", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          cookie: `${RECOVERY_COOKIE_NAME}=${cookie!.value}`,
+        },
+        body: JSON.stringify({
+          password: "NewSecurePass123",
+          confirmPassword: "NewSecurePass123",
+        }),
+      }),
+    );
+
+    expect(resetResponse.status).toBe(200);
+    expect(serverUpdateUserMock).toHaveBeenCalledWith({ password: "NewSecurePass123" });
+    expect(serverSignOutMock).toHaveBeenCalled();
+    expect(resetResponse.cookies.get(RECOVERY_COOKIE_NAME)?.maxAge).toBe(0);
+  });
+
+  it("rejects regular amr: 'otp' login sessions without a matching server-minted otp_recovery cookie", async () => {
+    const regularOtpLoginSession = makeFakeSession({
+      userId: "user-regular-123",
+      sessionId: "sess-regular-otp-login",
+      amrMethod: "otp",
+    });
+    serverGetUserMock.mockResolvedValue({
+      data: { user: { id: "user-regular-123" } },
+      error: null,
+    });
+    serverGetSessionMock.mockResolvedValue({
+      data: { session: regularOtpLoginSession },
+      error: null,
+    });
+
+    // Attempt 1: Regular amr: 'otp' session tries to mint a cookie via POST /auth/recovery/confirm without tokenHash
+    const confirmAttempt = await confirmRecoveryPost(
+      new NextRequest("https://app.example.com/auth/recovery/confirm", { method: "POST" }),
+    );
+    expect(confirmAttempt.status).toBe(401);
+    expect(confirmAttempt.cookies.get(RECOVERY_COOKIE_NAME)?.maxAge).toBe(0);
+
+    // Attempt 2: Regular amr: 'otp' session tries to submit password directly without a recovery cookie
+    const noCookieSubmit = await resetPasswordPost(
+      new NextRequest("https://app.example.com/auth/reset-password", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          password: "NewSecurePass123",
+          confirmPassword: "NewSecurePass123",
+        }),
+      }),
+    );
+    expect(noCookieSubmit.status).toBe(401);
+    expect(serverUpdateUserMock).not.toHaveBeenCalled();
+
+    // Attempt 3: Regular amr: 'otp' session tries to reuse an otp_recovery cookie from another session
+    const otherRecoveryCookie = createRecoveryCookieValue(
+      "user-regular-123",
+      "different-session-fingerprint",
+      "otp_recovery",
+    )!;
+    const mismatchSubmit = await resetPasswordPost(
+      new NextRequest("https://app.example.com/auth/reset-password", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          cookie: `${RECOVERY_COOKIE_NAME}=${otherRecoveryCookie}`,
+        },
+        body: JSON.stringify({
+          password: "NewSecurePass123",
+          confirmPassword: "NewSecurePass123",
+        }),
+      }),
+    );
+    expect(mismatchSubmit.status).toBe(401);
+    expect(mismatchSubmit.cookies.get(RECOVERY_COOKIE_NAME)?.maxAge).toBe(0);
+    expect(serverUpdateUserMock).not.toHaveBeenCalled();
   });
 
   it("rejects non-recovery OTP types targeting /reset-password", async () => {
@@ -377,9 +494,10 @@ describe("GET /auth/callback & strict recovery secret security", () => {
     expect(clearedCookie?.maxAge).toBe(0);
 
     const now = 1_700_000_000_000;
-    const valid = createRecoveryCookieValue("user-recovery-456", "fp-123", now);
+    const valid = createRecoveryCookieValue("user-recovery-456", "fp-123", "otp_recovery", now);
     expect(valid).not.toBeNull();
     expect(verifyRecoveryCookieValue(valid, now + 1000)?.userId).toBe("user-recovery-456");
+    expect(verifyRecoveryCookieValue(valid, now + 1000)?.grant).toBe("otp_recovery");
     expect(verifyRecoveryCookieValue(valid, now + 601_000)).toBeNull();
     expect(verifyRecoveryCookieValue(`${valid}tampered`, now + 1000)).toBeNull();
   });

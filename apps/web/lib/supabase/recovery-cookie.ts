@@ -4,11 +4,18 @@ import type { NextResponse } from "next/server";
 export const RECOVERY_COOKIE_NAME = "bim_recovery_session";
 export const RECOVERY_COOKIE_MAX_AGE_SECONDS = 600;
 
+export type RecoveryGrant = "pkce_recovery" | "otp_recovery";
+
 export type RecoveryCookiePayload = {
   userId: string;
   sessionFingerprint: string;
+  grant: RecoveryGrant;
   exp: number;
 };
+
+function isRecoveryGrant(value: unknown): value is RecoveryGrant {
+  return value === "pkce_recovery" || value === "otp_recovery";
+}
 
 function getSigningKey(): string | null {
   const secret = process.env.AUTH_RECOVERY_COOKIE_SECRET?.trim();
@@ -26,16 +33,18 @@ function signPayload(encodedPayload: string, signingKey: string): Buffer {
 export function createRecoveryCookieValue(
   userId: string,
   sessionFingerprint: string,
+  grant: RecoveryGrant,
   nowMs = Date.now(),
 ): string | null {
   const signingKey = getSigningKey();
-  if (!signingKey || !userId || !sessionFingerprint) {
+  if (!signingKey || !userId || !sessionFingerprint || !isRecoveryGrant(grant)) {
     return null;
   }
 
   const payload: RecoveryCookiePayload = {
     userId,
     sessionFingerprint,
+    grant,
     exp: nowMs + RECOVERY_COOKIE_MAX_AGE_SECONDS * 1000,
   };
   const encodedPayload = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
@@ -79,6 +88,7 @@ export function verifyRecoveryCookieValue(
       parsed.userId.length === 0 ||
       typeof parsed.sessionFingerprint !== "string" ||
       parsed.sessionFingerprint.length === 0 ||
+      !isRecoveryGrant(parsed.grant) ||
       typeof parsed.exp !== "number" ||
       !Number.isFinite(parsed.exp) ||
       parsed.exp <= nowMs
@@ -89,6 +99,7 @@ export function verifyRecoveryCookieValue(
     return {
       userId: parsed.userId,
       sessionFingerprint: parsed.sessionFingerprint,
+      grant: parsed.grant,
       exp: parsed.exp,
     };
   } catch {
@@ -110,8 +121,9 @@ export function setRecoveryCookie(
   response: NextResponse,
   userId: string,
   sessionFingerprint: string,
+  grant: RecoveryGrant,
 ): boolean {
-  const cookieValue = createRecoveryCookieValue(userId, sessionFingerprint);
+  const cookieValue = createRecoveryCookieValue(userId, sessionFingerprint, grant);
   if (!cookieValue) {
     clearRecoveryCookie(response);
     return false;
@@ -147,18 +159,27 @@ export function decodeJwtPayload(
   }
 }
 
-export function hasRecoveryAmrClaim(amr: unknown): boolean {
+function hasAmrMethod(amr: unknown, allowedMethods: readonly string[]): boolean {
   if (!Array.isArray(amr)) return false;
 
   return amr.some((entry) => {
     if (typeof entry === "string") {
-      return entry === "recovery";
+      return allowedMethods.includes(entry);
     }
     if (entry && typeof entry === "object" && "method" in entry) {
-      return (entry as { method?: unknown }).method === "recovery";
+      const method = (entry as { method?: unknown }).method;
+      return typeof method === "string" && allowedMethods.includes(method);
     }
     return false;
   });
+}
+
+export function hasRecoveryAmrClaim(amr: unknown): boolean {
+  return hasAmrMethod(amr, ["recovery"]);
+}
+
+export function hasOtpOrRecoveryAmrClaim(amr: unknown): boolean {
+  return hasAmrMethod(amr, ["otp", "recovery"]);
 }
 
 export function computeSessionFingerprint(
@@ -204,7 +225,12 @@ export function verifyActiveRecoverySession(params: {
   }
 
   const jwtPayload = decodeJwtPayload(params.session?.access_token);
-  if (!hasRecoveryAmrClaim(jwtPayload?.amr)) {
+  const hasExpectedAmr =
+    parsedCookie.grant === "pkce_recovery"
+      ? hasRecoveryAmrClaim(jwtPayload?.amr)
+      : hasOtpOrRecoveryAmrClaim(jwtPayload?.amr);
+
+  if (!hasExpectedAmr) {
     return null;
   }
 
