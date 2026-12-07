@@ -195,5 +195,174 @@ class FullCoverageTestCase(unittest.TestCase):
         self.assertGreaterEqual(len(high), len(low))
 
 
+from uuid import uuid4  # noqa: E402
+
+from src.modules.findings.service import evaluate_drawing_findings  # noqa: E402
+
+# Категорії попереджень BIM-77 для сповіщувачів — за початком повідомлення.
+_DETECTOR_WARNINGS = {
+    "coverage": "Неповне покриття",
+    "spacing": "Крок між сусідніми",
+    "wall": "Відстань від стіни",
+    "excess": "Надлишок приладів",
+}
+
+
+def _rule_row(rule_id, device_type, value_kind, value, *, max_area, max_height_m):
+    conditions = {}
+    if max_area is not None:
+        conditions["max_protected_area_m2"] = max_area
+    return {
+        "id": str(uuid4()),
+        "rule_id": rule_id,
+        "name": rule_id,
+        "device_type": device_type,
+        "value_kind": value_kind,
+        "room_types": [],
+        "min_height_m": None,
+        "max_height_m": max_height_m,
+        "value": value,
+        "conditions": conditions,
+        "document": "ДСТУ EN 54-14:2021",
+        "clause": "6.5.2",
+        "source_url": "https://budstandart.ua/norm/dstu-en-54-14",
+        "verification_status": "verified",
+    }
+
+
+def _smoke_rule_rows(params):
+    return [
+        _rule_row(
+            "SMOKE_GRID",
+            "smoke_detector",
+            "max_grid_spacing_m",
+            params["threshold"],
+            max_area=params["max_protected_area_m2"],
+            max_height_m=3.5,
+        ),
+        _rule_row(
+            "SMOKE_WALL",
+            "smoke_detector",
+            "max_wall_distance_m",
+            params["wall"],
+            max_area=None,
+            max_height_m=3.5,
+        ),
+    ]
+
+
+def _room_rows(coords):
+    return [
+        {
+            "id": "room-1",
+            "name": "Приміщення",
+            "type": "office",
+            "height": 3.0,
+            "area": Polygon(coords).area,
+            "polygon": [{"x": x, "y": y} for x, y in coords],
+        }
+    ]
+
+
+def _device_rows(points, drawing_id):
+    return [
+        {
+            "id": str(uuid4()),
+            "drawing_id": drawing_id,
+            "room_id": "room-1",
+            "type": "smoke_detector",
+            "x": x,
+            "y": y,
+        }
+        for x, y in points
+    ]
+
+
+class FindingsIntegrationTestCase(unittest.TestCase):
+    """BIM-283: згенеровані прилади пропускаємо крізь СПРАВЖНІЙ оцінювач BIM-77.
+
+    Перевіряємо, що повне покриття не підміняється новим попередженням — зокрема
+    «Надлишок приладів», межу якого узгоджено з геометрією покриття (а не лише з
+    площею). Формули перевірок НЕ переписуємо — викликаємо evaluate_drawing_findings.
+    """
+
+    def _run(self, coords, params, points):
+        drawing_id = str(uuid4())
+        findings = evaluate_drawing_findings(
+            drawing_id=drawing_id,
+            room_rows=_room_rows(coords),
+            device_rows=_device_rows(points, drawing_id),
+            rule_rows=_smoke_rule_rows(params),
+            unit_scale_m=1.0,
+            exits_available=False,
+            passages_available=False,
+        )
+        hits = {k: [] for k in _DETECTOR_WARNINGS}
+        for f in findings:
+            msg = getattr(f, "message", "") or ""
+            for key, prefix in _DETECTOR_WARNINGS.items():
+                if prefix in msg:
+                    hits[key].append(msg)
+        return hits
+
+    def _assert_clean(self, coords, params):
+        devices = place_devices_from_rule(
+            coords,
+            _rule(params),
+            unit_scale_m=1.0,
+            max_wall_distance_m=params["wall"],
+        )
+        pts = [(d.x, d.y) for d in devices]
+        hits = self._run(coords, params, pts)
+        problems = {k: v[0] for k, v in hits.items() if v}
+        self.assertEqual(
+            problems, {}, msg=f"{len(pts)} приладів дали попередження: {problems}"
+        )
+        return len(pts)
+
+    def test_large_rectangle_no_excess_warning(self) -> None:
+        # 20×15 м, крок 9 м → сітка 3×2 = 6 приладів. Площева межа надлишку
+        # (ceil(300/80)+1=5) хибно позначала б це як надлишок; геометрична межа
+        # (3×2=6) — ні. Жодного попередження сповіщувачів.
+        count = self._assert_clean([(0, 0), (20, 0), (20, 15), (0, 15)], SMOKE_3_5)
+        self.assertGreaterEqual(count, 6)
+
+    def test_rectangle_no_warnings(self) -> None:
+        self._assert_clean([(0, 0), (10, 0), (10, 8), (0, 8)], SMOKE_3_5)
+
+    def test_five_metre_room_no_warnings(self) -> None:
+        self._assert_clean([(0, 0), (5, 0), (5, 8), (0, 8)], SMOKE_3_5)
+
+    def test_l_shape_no_warnings(self) -> None:
+        self._assert_clean(
+            [(0, 0), (12, 0), (12, 6), (6, 6), (6, 14), (0, 14)], SMOKE_3_5
+        )
+
+    def test_triangle_no_warnings(self) -> None:
+        self._assert_clean([(0, 0), (16, 0), (0, 12)], SMOKE_3_5)
+
+    def test_beveled_no_warnings(self) -> None:
+        self._assert_clean([(0, 0), (14, 0), (18, 4), (18, 12), (0, 12)], SMOKE_3_5)
+
+    def test_genuine_redundancy_is_still_flagged(self) -> None:
+        # Запобіжник: межу не вимкнено. Коректне покриття — без надлишку, а штучне
+        # подвоєння приладів упритул ВСЕ ЩЕ дає попередження «Надлишок приладів».
+        coords = [(0, 0), (20, 0), (20, 15), (0, 15)]
+        base = place_devices_from_rule(
+            coords,
+            _rule(SMOKE_3_5),
+            unit_scale_m=1.0,
+            max_wall_distance_m=SMOKE_3_5["wall"],
+        )
+        self.assertEqual(
+            self._run(coords, SMOKE_3_5, [(d.x, d.y) for d in base])["excess"], []
+        )
+        doubled = []
+        for d in base:
+            doubled.append((d.x, d.y))
+            doubled.append((d.x + 0.3, d.y + 0.3))  # майже дублікат
+        self.assertTrue(self._run(coords, SMOKE_3_5, doubled)["excess"])
+
+
 if __name__ == "__main__":
     unittest.main()

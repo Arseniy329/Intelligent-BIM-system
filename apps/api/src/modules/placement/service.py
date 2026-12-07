@@ -370,6 +370,26 @@ def _fill_wall_coverage(
     return points
 
 
+def coverage_axis_spacing_m(
+    rule: RuleRecord, max_wall_distance_m: float | None = None
+) -> float:
+    """Крок рівномірної сітки (у метрах) для повного покриття за правилом.
+
+    Спільне джерело для розміщення (``place_devices_from_rule``) і для оцінки
+    «надлишку приладів» у перевірці BIM-77: обидва мають рахувати, скільки
+    приладів потребує коректне повне покриття, щоб таке покриття не позначалося
+    хибно як надлишок. Крок = мінімум із кроку покриття та подвоєної відстані до
+    стіни, із запасом ``_COVERAGE_SAFETY``.
+    """
+    grid_spacing_m = float(rule.threshold)
+    step_m = effective_grid_step_m(rule)
+    if max_wall_distance_m is not None and max_wall_distance_m > 0:
+        wall_m = float(max_wall_distance_m)
+    else:
+        wall_m = grid_spacing_m / 2.0
+    return _COVERAGE_SAFETY * min(step_m, 2.0 * wall_m)
+
+
 def place_devices_from_rule(
     room_coords: list[tuple[float, float]],
     rule: RuleRecord,
@@ -419,7 +439,9 @@ def place_devices_from_rule(
     # Крок осі: мінімум із кроку покриття та подвоєної відстані до стіни, із
     # запасом _COVERAGE_SAFETY. Так виконуються всі перевірки BIM-77 одразу:
     # крок MST ≤ норми, покриття (клітина ≤ step), відстань до стіни ≤ норми.
-    axis_spacing_m = _COVERAGE_SAFETY * min(step_m, 2.0 * wall_m)
+    # Та сама формула — у coverage_axis_spacing_m, яку використовує й оцінка
+    # надлишку в findings, щоб повне покриття не позначалося як надлишок.
+    axis_spacing_m = coverage_axis_spacing_m(rule, max_wall_distance_m)
 
     units_per_m = _meter_to_unit_scale(polygon, axis_spacing_m, unit_scale_m)
     spacing = axis_spacing_m * units_per_m
