@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  buildReportSummaryCards,
   formatMetricNumber,
   type EngineeringReportData,
 } from "@/lib/drawing/report";
@@ -34,6 +35,11 @@ export function EngineeringReport({
   headingLevel = "h1",
 }: EngineeringReportProps) {
   const HeadingTag = headingLevel;
+  const isFailed = data.auditStatus === "failed";
+  const summaryCards = buildReportSummaryCards(data, {
+    findingsLoading,
+    findingsError: Boolean(findingsError),
+  });
 
   return (
     <article className={styles.reportDocument} aria-label="Інженерний звіт">
@@ -61,7 +67,23 @@ export function EngineeringReport({
         </div>
       </header>
 
-      {(data.auditStatus === "unavailable" || !!findingsError) && (
+      {isFailed && (
+        <div
+          role="alert"
+          className={cn(styles.auditBanner, styles.auditBannerUnavailable)}
+        >
+          <strong>Неповний звіт: аудит не виконано</strong>
+          <p>
+            Обробка креслення завершилася з помилкою — дані про приміщення,
+            прилади та порушення недоступні.
+          </p>
+          {data.auditError && (
+            <p className={styles.auditBannerDetail}>{data.auditError}</p>
+          )}
+        </div>
+      )}
+
+      {!isFailed && (data.auditStatus === "unavailable" || !!findingsError) && (
         <div
           role="alert"
           className={cn(styles.auditBanner, styles.auditBannerUnavailable)}
@@ -113,53 +135,13 @@ export function EngineeringReport({
       )}
 
       <section className={styles.summaryGrid} aria-label="Зведення проєкту">
-        <div className={styles.summaryCard}>
-          <span className={styles.summaryLabel}>Приміщення</span>
-          <span className={styles.summaryValue}>{data.summary.roomCount}</span>
-          <span className={styles.summarySub}>
-            Загальна площа: {formatMetricNumber(data.totalAreaM2)} м²
-          </span>
-        </div>
-        <div className={styles.summaryCard}>
-          <span className={styles.summaryLabel}>Розміщені прилади</span>
-          <span className={styles.summaryValue}>{data.summary.deviceCount}</span>
-          <span className={styles.summarySub}>
-            Димових: {data.totalDevices.smoke_detector} · Теплових:{" "}
-            {data.totalDevices.heat_detector} · Оповіщ.:{" "}
-            {data.totalDevices.sounder} · Ручних:{" "}
-            {data.totalDevices.manual_call_point}
-          </span>
-        </div>
-        <div className={styles.summaryCard}>
-          <span className={styles.summaryLabel}>Виявлені порушення</span>
-          <span className={styles.summaryValue}>
-            {data.auditStatus === "unavailable" || !!findingsError
-              ? "Недоступно"
-              : data.auditStatus === "demo"
-                ? "Деморежим"
-                : data.auditStatus === "pending" || findingsLoading
-                  ? "Очікується"
-                  : data.summary.findingCount}
-          </span>
-          <span className={styles.summarySub}>
-            {data.auditStatus === "unavailable" || !!findingsError
-              ? "Аудит не виконано — звіт неповний"
-              : data.auditStatus === "demo"
-                ? "Аудит не проводився"
-                : data.auditStatus === "pending" || findingsLoading
-                  ? "Очікується завершення аудиту"
-                  : `Критичних: ${data.summary.criticalCount} · Попереджень: ${data.summary.warningCount} · Конфліктів: ${data.summary.conflictCount}`}
-          </span>
-        </div>
-        <div className={styles.summaryCard}>
-          <span className={styles.summaryLabel}>Правила до перевірки</span>
-          <span className={styles.summaryValue}>
-            {data.summary.needsVerificationCount}
-          </span>
-          <span className={styles.summarySub}>
-            Пункти зі статусом «Треба перевірити»
-          </span>
-        </div>
+        {summaryCards.map((card) => (
+          <div key={card.id} className={styles.summaryCard}>
+            <span className={styles.summaryLabel}>{card.label}</span>
+            <span className={styles.summaryValue}>{card.value}</span>
+            <span className={styles.summarySub}>{card.sub}</span>
+          </div>
+        ))}
       </section>
 
       <section className={styles.section} aria-label="Приміщення та прилади">
@@ -167,7 +149,11 @@ export function EngineeringReport({
           Приміщення та кількість приладів
         </h2>
         {data.rooms.length === 0 && data.unassignedDevices.total === 0 ? (
-          <p className={styles.emptyBox}>Приміщень у кресленні не знайдено.</p>
+          <p className={styles.emptyBox}>
+            {isFailed
+              ? "Не вдалося отримати приміщення через помилку обробки креслення."
+              : "Приміщень у кресленні не знайдено."}
+          </p>
         ) : (
           <div className={styles.tableWrap}>
             <table className={styles.table}>
@@ -274,7 +260,21 @@ export function EngineeringReport({
         <h2 className={styles.sectionHeading}>
           Порушення та нормативні посилання
         </h2>
-        {data.auditStatus === "unavailable" || !!findingsError ? (
+        {isFailed ? (
+          <div
+            role="alert"
+            className={cn(styles.auditBanner, styles.auditBannerUnavailable)}
+          >
+            <strong>Аудит не виконано</strong>
+            <p>
+              Неповний звіт: обробка креслення завершилася з помилкою, перевірку
+              нормативних вимог не проведено.
+            </p>
+            {data.auditError && (
+              <p className={styles.auditBannerDetail}>{data.auditError}</p>
+            )}
+          </div>
+        ) : data.auditStatus === "unavailable" || !!findingsError ? (
           <div
             role="alert"
             className={cn(styles.auditBanner, styles.auditBannerUnavailable)}

@@ -13,6 +13,7 @@ import {
   fetchDrawingDownload,
   isDrawingResult,
   placementReport,
+  processingErrorMessage,
   type DrawingApi,
 } from "@/lib/drawing/drawing-api";
 import { useDrawingDetail } from "@/lib/drawing/use-drawing-detail";
@@ -24,6 +25,7 @@ import {
   buildEngineeringReportData,
   downloadHtmlReport,
   isDemoDrawing,
+  isDrawingProcessingFailed,
   resolveFindingsAuditState,
   triggerBlobDownload,
 } from "@/lib/drawing/report";
@@ -90,15 +92,27 @@ export function DrawingReportRoute({
     if (!state.detail.data) return null;
     const metadata = drawingMetadata(state.detail.data);
     const placement = placementReport(state.detail.data);
+    const processingFailed =
+      isDrawingProcessingFailed(metadata.status) ||
+      state.currentJob?.status === "failed";
     const auditState = resolveFindingsAuditState({
       drawingStatus: metadata.status,
       isDemo: isDemoDrawing(metadata, demo),
+      processingFailed,
       suspended: state.detail.isFetching || state.detail.isError,
       isPending: findings.isPending,
       isFetching: findings.isFetching,
       isError: findings.isError,
       isSuccess: findings.isSuccess,
-      errorMessage: findings.isError ? drawingErrorMessage(findings.error) : null,
+      errorMessage: processingFailed
+        ? processingErrorMessage(
+            loadedResult?.drawing.errorMessage ??
+              state.currentJob?.errorMessage ??
+              ("errorMessage" in metadata ? metadata.errorMessage : null),
+          )
+        : findings.isError
+          ? drawingErrorMessage(findings.error)
+          : null,
     });
     return buildEngineeringReportData({
       drawing: metadata,
@@ -115,6 +129,8 @@ export function DrawingReportRoute({
     state.detail.data,
     state.detail.isFetching,
     state.detail.isError,
+    state.currentJob?.status,
+    state.currentJob?.errorMessage,
     demo,
     loadedResult,
     findings.data,

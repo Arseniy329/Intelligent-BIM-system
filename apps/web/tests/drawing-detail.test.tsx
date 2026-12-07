@@ -140,6 +140,8 @@ it("shows the real source, failed status, unresolved units and disabled result d
   expect(html).toContain("Завантажити оригінальний DXF");
   expect(html).toMatch(/disabled="" aria-describedby="result-download-help">Завантажити DXF результату/);
   expect(html).toContain('href="/upload"');
+  expect(html).toContain("Повторити обробку");
+  expect(html).toContain("Завантажити новий файл");
   expect(viewer.mock.calls[0][0].rooms).toBeUndefined();
 });
 
