@@ -30,6 +30,9 @@ describe("BIM-122 rule provenance", () => {
       expect(markup).toContain(`data-device-symbol="${type}"`);
       expect(renderToStaticMarkup(<DeviceSymbol type={type} />)).toContain("/design/bim-107/");
     }
+    expect(markup).toContain('data-device-symbol="facp"');
+    expect(markup).toContain("ПКП (попередньо) · 0");
+    expect(renderToStaticMarkup(<DeviceSymbol type="facp" />)).toContain('data-device-symbol="facp"');
     expect(markup).toContain("Димовий · 1");
     expect(markup).not.toContain("Статус правила невідомий");
     expect(renderToStaticMarkup(<DeviceLegend devices={DEMO_RESULT.devices} />)).toContain("Статус правила невідомий");

@@ -567,3 +567,35 @@ begin
   end if;
 end
 $$;
+
+-- ── BIM-239: ПКП (facp) дозволений у public.devices і public.rules ──────────
+begin;
+insert into auth.users (id, email) values
+  ('55555555-0000-0000-0000-00000000000a', 'facp-owner@example.com');
+insert into public.drawings (id, owner_id, original_file_name, storage_path, units)
+values ('55555555-0000-0000-0000-0000000000d1', '55555555-0000-0000-0000-00000000000a',
+        'facp.dxf', 'assert/facp.dxf', 'mm');
+insert into public.devices (id, drawing_id, room_id, rule_id, type, layer, x, y)
+values ('55555555-0000-0000-0000-0000000000e1', '55555555-0000-0000-0000-0000000000d1',
+        null, null, 'facp', 'SYS_FIRE_FACP', 100, 200);
+do $$
+declare
+  rejected boolean := false;
+begin
+  if (select count(*) from public.devices
+      where id = '55555555-0000-0000-0000-0000000000e1' and type = 'facp') <> 1 then
+    raise exception 'facp device insert failed';
+  end if;
+  begin
+    insert into public.devices (id, drawing_id, room_id, rule_id, type, layer, x, y)
+    values ('55555555-0000-0000-0000-0000000000e2', '55555555-0000-0000-0000-0000000000d1',
+            null, null, 'invalid_type', 'SYS_FIRE_SENSORS', 0, 0);
+  exception when check_violation then
+    rejected := true;
+  end;
+  if not rejected then
+    raise exception 'devices_type_check must reject unsupported device types';
+  end if;
+end
+$$;
+rollback;

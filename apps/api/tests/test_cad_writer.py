@@ -129,6 +129,7 @@ class TestCadWriter(unittest.TestCase):
             (200.0, 200.0, "heat_detector"),
             (300.0, 300.0, "manual_call_point"),
             (400.0, 400.0, "sounder"),
+            (450.0, 450.0, "facp"),
             (500.0, 500.0, "unknown_type"),
         ]
         add_devices_to_dxf(self.input_dxf, self.output_dxf, devices)
@@ -142,10 +143,11 @@ class TestCadWriter(unittest.TestCase):
                 (200.0, "FIRE_DET_HEAT"),
                 (300.0, "FIRE_MCP"),
                 (400.0, "FIRE_SOUNDER"),
+                (450.0, "FIRE_FACP"),
                 (500.0, "FIRE_DET_SMOKE"),
             ],
         )
-        # BIM-75/76: ручні сповіщувачі й оповіщувачі — кожен на власному шарі,
+        # BIM-75/76/239: ручні сповіщувачі, оповіщувачі й ПКП — кожен на власному шарі,
         # автоматичні сповіщувачі — на SYS_FIRE_SENSORS.
         self.assertEqual(
             [e.dxf.layer for e in inserts],
@@ -154,6 +156,7 @@ class TestCadWriter(unittest.TestCase):
                 "SYS_FIRE_SENSORS",
                 "SYS_FIRE_MCP",
                 "SYS_FIRE_SOUNDERS",
+                "SYS_FIRE_FACP",
                 "SYS_FIRE_SENSORS",
             ],
         )
@@ -163,6 +166,7 @@ class TestCadWriter(unittest.TestCase):
             "FIRE_DET_HEAT": ("LWPOLYLINE", "H", 3),
             "FIRE_MCP": ("LWPOLYLINE", "M", 4),
             "FIRE_SOUNDER": ("LWPOLYLINE", "A", 4),
+            "FIRE_FACP": ("POLYLINE", "FACP", 4),
         }
         for block_name, (outline_type, label, vertices) in expected.items():
             with self.subTest(block=block_name):
@@ -174,10 +178,20 @@ class TestCadWriter(unittest.TestCase):
                 block_layer = {
                     "FIRE_MCP": "SYS_FIRE_MCP",
                     "FIRE_SOUNDER": "SYS_FIRE_SOUNDERS",
+                    "FIRE_FACP": "SYS_FIRE_FACP",
                 }.get(block_name, "SYS_FIRE_SENSORS")
                 self.assertTrue(all(e.dxf.layer == block_layer for e in entities))
+                if block_name == "FIRE_FACP":
+                    self.assertEqual(
+                        [e for e in entities if e.dxftype() == "LWPOLYLINE"], []
+                    )
                 if vertices:
-                    self.assertTrue(outlines[0].closed)
+                    is_closed = (
+                        outlines[0].is_closed
+                        if outline_type == "POLYLINE"
+                        else outlines[0].closed
+                    )
+                    self.assertTrue(is_closed)
                     self.assertEqual(len(outlines[0]), vertices)
 
     def test_manual_call_points_use_a_separate_layer(self) -> None:
@@ -241,6 +255,36 @@ class TestCadWriter(unittest.TestCase):
         out_doc = ezdxf.readfile(str(self.output_dxf))
         self.assertNotIn("SYS_FIRE_MCP", out_doc.layers)
 
+    def test_facp_uses_a_separate_layer(self) -> None:
+        """BIM-239: ПКП (facp) експортується на окремому шарі SYS_FIRE_FACP."""
+        devices = [
+            (100.0, 100.0, "smoke_detector"),
+            (200.0, 200.0, "manual_call_point"),
+            (300.0, 300.0, "sounder"),
+            (400.0, 400.0, "facp"),
+        ]
+        add_devices_to_dxf(self.input_dxf, self.output_dxf, devices)
+
+        out_doc = ezdxf.readfile(str(self.output_dxf))
+        self.assertIn("SYS_FIRE_FACP", out_doc.layers)
+        facp_color = out_doc.layers.get("SYS_FIRE_FACP").color
+        self.assertNotEqual(facp_color, out_doc.layers.get("SYS_FIRE_SENSORS").color)
+        self.assertNotEqual(facp_color, out_doc.layers.get("SYS_FIRE_MCP").color)
+        self.assertNotEqual(facp_color, out_doc.layers.get("SYS_FIRE_SOUNDERS").color)
+        by_name = {
+            e.dxf.name: e.dxf.layer
+            for e in out_doc.modelspace()
+            if e.dxftype() == "INSERT"
+        }
+        self.assertEqual(by_name["FIRE_FACP"], "SYS_FIRE_FACP")
+
+    def test_facp_layer_is_not_created_without_facp_devices(self) -> None:
+        add_devices_to_dxf(
+            self.input_dxf, self.output_dxf, [(100.0, 100.0, "smoke_detector")]
+        )
+        out_doc = ezdxf.readfile(str(self.output_dxf))
+        self.assertNotIn("SYS_FIRE_FACP", out_doc.layers)
+
     def test_every_device_with_a_rule_carries_the_rule_id(self) -> None:
         """BIM-75: у DXF кожен прилад посилається на правило (XDATA BIM_FIRE)."""
         devices = [
@@ -292,6 +336,7 @@ class TestCadWriter(unittest.TestCase):
             (200.0, 200.0, "heat_detector", "HEAT_RULE"),
             (300.0, 300.0, "manual_call_point", "MCP_RULE"),
             (400.0, 400.0, "sounder", "SOUNDER_RULE"),
+            (500.0, 500.0, "facp", None),
         ]
         add_devices_to_dxf(r12_input, r12_output, devices)
 
@@ -306,6 +351,7 @@ class TestCadWriter(unittest.TestCase):
                 ("FIRE_DET_HEAT", "SYS_FIRE_SENSORS"),
                 ("FIRE_MCP", "SYS_FIRE_MCP"),
                 ("FIRE_SOUNDER", "SYS_FIRE_SOUNDERS"),
+                ("FIRE_FACP", "SYS_FIRE_FACP"),
             ],
         )
 
@@ -313,6 +359,7 @@ class TestCadWriter(unittest.TestCase):
             ("FIRE_DET_HEAT", 3),
             ("FIRE_MCP", 4),
             ("FIRE_SOUNDER", 4),
+            ("FIRE_FACP", 4),
         ):
             with self.subTest(block=block_name):
                 entities = list(out_doc.blocks.get(block_name))
@@ -320,6 +367,9 @@ class TestCadWriter(unittest.TestCase):
                 self.assertEqual(len(polylines), 1)
                 self.assertTrue(polylines[0].is_closed)
                 self.assertEqual(len(polylines[0]), expected_vertices)
+                self.assertEqual(
+                    [e for e in entities if e.dxftype() == "LWPOLYLINE"], []
+                )
 
     def test_add_compatible_polyline_translates_lwpolyline_attribs_for_r12(
         self,

@@ -1143,8 +1143,14 @@ class TestFindingsApiIntegration(unittest.TestCase):
         self.assertEqual(findings_tbl_fallback.deleted, [])
 
     def test_place_isolates_audit_persistence_failure(self) -> None:
-        self.drawing_row["status"] = "processing"
-        self.drawing_row["storage_path"] = f"{self.user_id}/{self.drawing_id}/src.dxf"
+        self.drawing_row.update(
+            {
+                "status": "processing",
+                "storage_path": f"{self.user_id}/{self.drawing_id}/src.dxf",
+                "original_file_name": "src.dxf",
+                "created_at": "2026-12-07T10:00:00Z",
+            }
+        )
         previous_row = {
             "id": str(uuid4()),
             "drawing_id": self.drawing_id,
@@ -1411,6 +1417,83 @@ class TestFindingsApiIntegration(unittest.TestCase):
                 for f in findings
             )
         )
+
+    def test_place_and_audit_preserve_manual_facp_without_duplicates(self) -> None:
+        """BIM-239: /place and findings/audit tolerate and preserve manual facp."""
+        self.drawing_row.update(
+            {
+                "status": "processing",
+                "storage_path": f"{self.user_id}/{self.drawing_id}/src.dxf",
+                "original_file_name": "src.dxf",
+                "created_at": "2026-12-07T10:00:00Z",
+            }
+        )
+        manual_facp = {
+            "id": str(uuid4()),
+            "drawing_id": self.drawing_id,
+            "room_id": self.room_id,
+            "rule_id": None,
+            "type": "facp",
+            "layer": "SYS_FIRE_FACP",
+            "x": 500.0,
+            "y": 500.0,
+        }
+        stale_detector = {
+            "id": str(uuid4()),
+            "drawing_id": self.drawing_id,
+            "room_id": self.room_id,
+            "rule_id": None,
+            "type": "smoke_detector",
+            "layer": "SYS_FIRE_SENSORS",
+            "x": 1000.0,
+            "y": 1000.0,
+        }
+        self.devices_table.rows.extend([manual_facp, stale_detector])
+        findings_tbl = FakeTable([])
+
+        def save_findings(params: dict[str, Any]) -> None:
+            findings_tbl.rows[:] = list(params["p_findings"])
+
+        self.supabase = fake_supabase(
+            {
+                "drawings": self.drawings_table,
+                "rooms": self.rooms_table,
+                "devices": self.devices_table,
+                "rules": self.rules_table,
+                "room_zones": self.zones_table,
+                "exits": self.exits_table,
+                "passages": self.passages_table,
+                "findings": findings_tbl,
+            },
+            rpc={"replace_drawing_findings": save_findings},
+        )
+        self.supabase.storage.from_.return_value.create_signed_url.return_value = {
+            "signedUrl": "https://storage.example/dxf"
+        }
+
+        with patch(
+            "src.modules.drawings.router.generate_and_upload_result_dxf",
+            return_value=f"{self.user_id}/{self.drawing_id}/result.dxf",
+        ):
+            place_resp = self.client.post(f"/api/v1/drawings/{self.drawing_id}/place")
+
+        self.assertEqual(place_resp.status_code, 200, place_resp.text)
+        facp_rows = [r for r in self.devices_table.rows if r.get("type") == "facp"]
+        self.assertEqual(len(facp_rows), 1)
+        self.assertEqual(facp_rows[0]["id"], manual_facp["id"])
+        self.assertFalse(
+            any(d.get("type") == "facp" for d in self.devices_table.deleted)
+        )
+
+        findings_resp = self.client.get(f"/api/v1/drawings/{self.drawing_id}/findings")
+        self.assertEqual(findings_resp.status_code, 200, findings_resp.text)
+        self.assertIsInstance(findings_resp.json(), list)
+
+        detail_resp = self.client.get(f"/api/v1/drawings/{self.drawing_id}")
+        self.assertEqual(detail_resp.status_code, 200, detail_resp.text)
+        detail_facp = [d for d in detail_resp.json()["devices"] if d["type"] == "facp"]
+        self.assertEqual(len(detail_facp), 1)
+        self.assertEqual(detail_facp[0]["id"], manual_facp["id"])
 
 
 class TestFindingsMigrationSecurity(unittest.TestCase):

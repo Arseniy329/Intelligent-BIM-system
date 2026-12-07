@@ -413,7 +413,8 @@
             "smoke_detector",
             "heat_detector",
             "sounder",
-            "manual_call_point"
+            "manual_call_point",
+            "facp"
           ]
         },
         "position": {
@@ -432,7 +433,7 @@
     },
     "DeviceCreateRequest": {
       "title": "DeviceCreateRequest",
-      "description": "Тіло POST /drawings/{id}/devices — пристрій, доданий вручну. Шар завжди SYS_FIRE_SENSORS. roomId — приміщення того самого креслення або null.",
+      "description": "Тіло POST /drawings/{id}/devices — пристрій, доданий вручну. Шар визначається типом пристрою (наприклад, SYS_FIRE_SENSORS для димових/теплових, SYS_FIRE_FACP для ПКП). roomId — приміщення того самого креслення або null.",
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -446,7 +447,8 @@
             "smoke_detector",
             "heat_detector",
             "sounder",
-            "manual_call_point"
+            "manual_call_point",
+            "facp"
           ]
         },
         "position": {
@@ -474,7 +476,8 @@
             "smoke_detector",
             "heat_detector",
             "sounder",
-            "manual_call_point"
+            "manual_call_point",
+            "facp"
           ]
         },
         "position": {
@@ -763,7 +766,8 @@
             "smoke_detector",
             "heat_detector",
             "sounder",
-            "manual_call_point"
+            "manual_call_point",
+            "facp"
           ]
         },
         "roomTypes": {
