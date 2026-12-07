@@ -11,6 +11,7 @@ import { DEMO_RESULT } from "@/lib/drawing/demo-drawing";
 import {
   PLAN_MARKER_LAYOUT,
   estimateViolationGroupSize,
+  isAnchorWithinViewport,
   placeViolationBadgeGroup,
   resolveFindingAnchor,
 } from "@/lib/drawing/marker-layout";
@@ -109,9 +110,10 @@ describe("marker layout, anchor merging & edge-aware placement", () => {
     });
 
     // Bottom-left corner sits at (placed.x, placed.y); pill semicircle center is shifted by +r, -r.
+    expect(placed).not.toBeNull();
     const badgeRadius = PLAN_MARKER_LAYOUT.violationBadgeHeightPx / 2;
-    const badgeCenterX = placed.x + badgeRadius;
-    const badgeCenterY = placed.y - badgeRadius;
+    const badgeCenterX = placed!.x + badgeRadius;
+    const badgeCenterY = placed!.y - badgeRadius;
     const centerDistance = Math.hypot(badgeCenterX - deviceCenter.x, badgeCenterY - deviceCenter.y);
     const minNonOverlappingDistance = PLAN_MARKER_LAYOUT.deviceHitTargetPx / 2 + badgeRadius;
     expect(centerDistance).toBeGreaterThan(minNonOverlappingDistance);
@@ -130,8 +132,8 @@ describe("marker layout, anchor merging & edge-aware placement", () => {
       corner: "top-left",
     });
     // Full group fits strictly inside [edgePadding, width - edgePadding]
-    expect(placed.x - groupSize.width).toBeGreaterThanOrEqual(PLAN_MARKER_LAYOUT.violationEdgePaddingPx);
-    expect(placed.x).toBeLessThanOrEqual(bounds.width - PLAN_MARKER_LAYOUT.violationEdgePaddingPx);
+    expect(placed!.x - groupSize.width).toBeGreaterThanOrEqual(PLAN_MARKER_LAYOUT.violationEdgePaddingPx);
+    expect(placed!.x).toBeLessThanOrEqual(bounds.width - PLAN_MARKER_LAYOUT.violationEdgePaddingPx);
   });
 
   it("flips vertically to bottom-right near the top edge and bottom-left near the top-right corner", () => {
@@ -139,15 +141,41 @@ describe("marker layout, anchor merging & edge-aware placement", () => {
     const groupSize = estimateViolationGroupSize([1, 2]);
 
     const nearTop = placeViolationBadgeGroup({ x: 300, y: 12 }, "device", { bounds, groupSize });
-    expect(nearTop.corner).toBe("bottom-right");
-    expect(nearTop.y).toBe(12 + PLAN_MARKER_LAYOUT.violationOffsetYPx);
+    expect(nearTop).not.toBeNull();
+    expect(nearTop!.corner).toBe("bottom-right");
+    expect(nearTop!.y).toBe(12 + PLAN_MARKER_LAYOUT.violationOffsetYPx);
 
     const nearTopRight = placeViolationBadgeGroup({ x: 795, y: 12 }, "device", { bounds, groupSize });
-    expect(nearTopRight.corner).toBe("bottom-left");
-    expect(nearTopRight.x).toBe(795 - PLAN_MARKER_LAYOUT.violationOffsetXPx);
-    expect(nearTopRight.y).toBe(12 + PLAN_MARKER_LAYOUT.violationOffsetYPx);
-    expect(nearTopRight.x - groupSize.width).toBeGreaterThanOrEqual(PLAN_MARKER_LAYOUT.violationEdgePaddingPx);
-    expect(nearTopRight.y + groupSize.height).toBeLessThanOrEqual(bounds.height - PLAN_MARKER_LAYOUT.violationEdgePaddingPx);
+    expect(nearTopRight).not.toBeNull();
+    expect(nearTopRight!.corner).toBe("bottom-left");
+    expect(nearTopRight!.x).toBe(795 - PLAN_MARKER_LAYOUT.violationOffsetXPx);
+    expect(nearTopRight!.y).toBe(12 + PLAN_MARKER_LAYOUT.violationOffsetYPx);
+    expect(nearTopRight!.x - groupSize.width).toBeGreaterThanOrEqual(PLAN_MARKER_LAYOUT.violationEdgePaddingPx);
+    expect(nearTopRight!.y + groupSize.height).toBeLessThanOrEqual(bounds.height - PLAN_MARKER_LAYOUT.violationEdgePaddingPx);
+  });
+
+  it("culls anchors outside the visible viewport plus tolerance instead of clamping them onto the frame", () => {
+    const bounds = { width: 800, height: 500 };
+    const groupSize = estimateViolationGroupSize([1]);
+    const tol = PLAN_MARKER_LAYOUT.viewportCullTolerancePx;
+
+    // Visible edge device (5px inside right border) and border-straddling anchor within tolerance are retained.
+    expect(isAnchorWithinViewport({ x: 795, y: 240 }, bounds)).toBe(true);
+    expect(isAnchorWithinViewport({ x: bounds.width + tol, y: 240 }, bounds)).toBe(true);
+    expect(placeViolationBadgeGroup({ x: 795, y: 240 }, "device", { bounds, groupSize })).not.toBeNull();
+
+    // Panned/off-screen devices beyond tolerance return null (never clamped onto the frame).
+    for (const offscreen of [
+      { x: bounds.width + tol + 1, y: 240 },
+      { x: 1150, y: 240 },
+      { x: -tol - 1, y: 240 },
+      { x: 400, y: bounds.height + tol + 1 },
+      { x: 400, y: -tol - 1 },
+    ]) {
+      expect(isAnchorWithinViewport(offscreen, bounds)).toBe(false);
+      expect(placeViolationBadgeGroup(offscreen, "device", { bounds, groupSize })).toBeNull();
+      expect(placeViolationBadgeGroup(offscreen, "room", { bounds, groupSize })).toBeNull();
+    }
   });
 
   it("resolves a device finding and a nearby room finding to the exact same canonical anchor key", () => {
@@ -346,7 +374,7 @@ describe("device & violation marker visibility across all device categories", ()
     expect(onSelect).toHaveBeenNthCalledWith(2, deviceFinding);
   });
 
-  it("flips a near-right-edge device's violation group to top-left when container bounds are measured", () => {
+  it("flips a near-right-edge device's violation group to top-left and culls off-viewport devices", () => {
     vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => { cb(0); return 1; });
     vi.stubGlobal("cancelAnimationFrame", vi.fn());
 
@@ -358,7 +386,17 @@ describe("device & violation marker visibility across all device categories", ()
       position: { x: 795, y: 240 },
       layer: "FIRE_DEVICES",
     };
+    const offscreenDevice: Device = {
+      id: "dev-offscreen",
+      drawingId: "d1",
+      roomId: null,
+      type: "smoke_detector",
+      // Far off the right edge at the exact same height as edgeDevice
+      position: { x: 1150, y: 240 },
+      layer: "FIRE_DEVICES",
+    };
     const edgeFinding = makeDeviceFinding(edgeDevice, "f-edge", "critical", "Порушення біля правого краю");
+    const offscreenFinding = makeDeviceFinding(offscreenDevice, "f-offscreen", "critical", "Порушення поза областю перегляду");
     const controller: DrawingViewportController = {
       worldToScreen: (p) => p,
       screenToWorld: (p) => p,
@@ -375,12 +413,21 @@ describe("device & violation marker visibility across all device categories", ()
     Object.defineProperty(HTMLElement.prototype, "clientHeight", { configurable: true, value: 500 });
     try {
       const { container } = render(
-        <FindingsOverlay controller={controller} findings={[edgeFinding]} rooms={[]} devices={[edgeDevice]} />,
+        <FindingsOverlay
+          controller={controller}
+          findings={[edgeFinding, offscreenFinding]}
+          rooms={[]}
+          devices={[edgeDevice, offscreenDevice]}
+        />,
       );
-      const group = container.querySelector("[data-finding-group]") as HTMLElement;
+      const groups = container.querySelectorAll("[data-finding-group]");
+      expect(groups).toHaveLength(1);
+      const group = groups[0] as HTMLElement;
       expect(group).toHaveAttribute("data-placement", "top-left");
       expect(parseFloat(group.style.left)).toBeCloseTo(795 - PLAN_MARKER_LAYOUT.violationOffsetXPx, 3);
       expect(parseFloat(group.style.top)).toBeCloseTo(240 - PLAN_MARKER_LAYOUT.violationOffsetYPx, 3);
+      expect(container.querySelector('[data-finding-marker="f-edge"]')).toBeInTheDocument();
+      expect(container.querySelector('[data-finding-marker="f-offscreen"]')).not.toBeInTheDocument();
     } finally {
       if (prevWidth) Object.defineProperty(HTMLElement.prototype, "clientWidth", prevWidth);
       else Reflect.deleteProperty(HTMLElement.prototype, "clientWidth");

@@ -79,6 +79,24 @@ const HARNESS_DEVICES: Device[] = [
     position: { x: 520, y: 260 },
     layer: "FIRE_DEVICES",
   },
+  {
+    id: "dev-offscreen-right",
+    drawingId: DRAWING_ID,
+    roomId: null,
+    type: "smoke_detector",
+    // Far outside the 800x500 viewport on the same Y as dev-right-edge (simulates panned plan)
+    position: { x: 1150, y: 240 },
+    layer: "FIRE_DEVICES",
+  },
+  {
+    id: "dev-offscreen-bottom",
+    drawingId: DRAWING_ID,
+    roomId: null,
+    type: "heat_detector",
+    // Far below the 800x500 viewport
+    position: { x: 400, y: 760 },
+    layer: "FIRE_DEVICES",
+  },
 ];
 
 const HARNESS_FINDINGS: Finding[] = [
@@ -140,6 +158,30 @@ const HARNESS_FINDINGS: Finding[] = [
     message: "Порушення оповіщувача",
     document: "ДБН В.2.5-56",
     clause: "7.5",
+    ruleStatus: "verified",
+  },
+  {
+    id: "f-offscreen-right",
+    drawingId: DRAWING_ID,
+    roomId: null,
+    deviceId: "dev-offscreen-right",
+    ruleId: "rule-offscreen-1",
+    severity: "critical",
+    message: "Порушення приладу поза правим краєм viewport",
+    document: "ДБН В.2.5-56",
+    clause: "7.6",
+    ruleStatus: "verified",
+  },
+  {
+    id: "f-offscreen-bottom",
+    drawingId: DRAWING_ID,
+    roomId: null,
+    deviceId: "dev-offscreen-bottom",
+    ruleId: "rule-offscreen-2",
+    severity: "warning",
+    message: "Порушення приладу поза нижнім краєм viewport",
+    document: "ДБН В.2.5-56",
+    clause: "7.7",
     ruleStatus: "verified",
   },
 ];

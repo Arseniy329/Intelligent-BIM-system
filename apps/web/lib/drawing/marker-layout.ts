@@ -27,6 +27,12 @@ export const PLAN_MARKER_LAYOUT = {
   /** Safety margin kept between a badge group and the clipped stage edges (px). */
   violationEdgePaddingPx: 4,
   /**
+   * Edge tolerance (px) outside the visible container bounds within which an
+   * anchor is still considered visible (e.g. a device straddling the frame).
+   * Anchors further outside the viewport are culled instead of clamped onto the frame.
+   */
+  viewportCullTolerancePx: 16,
+  /**
    * Screen-space offset (px) from device center to the nearest corner of the
    * violation badge group (outside the device halo & circular hit target).
    * With deviceHaloSizePx=28 (r=14), hitTarget=32 (r=16), and badgeHeight=18 (r=9),
@@ -237,8 +243,27 @@ function clamp(value: number, min: number, max: number): number {
 }
 
 /**
+ * Returns true when an anchor lies inside the visible container bounds plus a
+ * small edge tolerance, or when bounds are not yet measured.
+ */
+export function isAnchorWithinViewport(
+  point: DrawingPoint,
+  bounds: ContainerBounds | null | undefined,
+  tolerancePx: number = PLAN_MARKER_LAYOUT.viewportCullTolerancePx,
+): boolean {
+  if (!bounds || bounds.width <= 0 || bounds.height <= 0) return true;
+  return (
+    point.x >= -tolerancePx &&
+    point.x <= bounds.width + tolerancePx &&
+    point.y >= -tolerancePx &&
+    point.y <= bounds.height + tolerancePx
+  );
+}
+
+/**
  * Computes boundary-aware screen-space coordinates and corner placement for a
- * violation badge group.
+ * violation badge group, or returns null when the anchor lies outside the
+ * visible container bounds (beyond viewportCullTolerancePx).
  * - Device-anchored groups prefer top-right, automatically flipping to top-left,
  *   bottom-right, or bottom-left when container bounds would clip the group, and
  *   clamping inside container bounds as a final safety net.
@@ -252,8 +277,11 @@ export function placeViolationBadgeGroup(
     bounds?: ContainerBounds | null;
     groupSize?: BadgeGroupSize;
   },
-): ViolationBadgePlacement {
+): ViolationBadgePlacement | null {
   const bounds = options?.bounds && options.bounds.width > 0 && options.bounds.height > 0 ? options.bounds : null;
+  if (bounds && !isAnchorWithinViewport(point, bounds)) {
+    return null;
+  }
   const groupSize = options?.groupSize ?? estimateViolationGroupSize([1]);
   const pad = PLAN_MARKER_LAYOUT.violationEdgePaddingPx;
 

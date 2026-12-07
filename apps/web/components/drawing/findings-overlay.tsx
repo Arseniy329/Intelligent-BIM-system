@@ -97,6 +97,7 @@ export function FindingsOverlay({ controller, findings, rooms, devices, selected
     {[...groups].map(([key, { resolved, items }]) => {
       const groupSize = estimateViolationGroupSize(items.map((item) => item.index + 1));
       const placement = placeViolationBadgeGroup(resolved.point, resolved.anchor, { bounds, groupSize });
+      if (!placement) return null;
       return <div className={styles.group} key={key} data-finding-group="" data-anchor={placement.anchor} data-placement={placement.corner} style={{ left: placement.x, top: placement.y }}>
         {items.map(({ finding, index }) => <button key={finding.id} type="button" className={styles.marker} data-finding-marker={finding.id} data-severity={finding.severity}
           disabled={blocked} aria-pressed={finding.id === selectedId} aria-label={`${FINDING_LABELS[finding.severity]} на плані: ${finding.message}`} title={finding.message} onClick={() => onSelect?.(finding)}>

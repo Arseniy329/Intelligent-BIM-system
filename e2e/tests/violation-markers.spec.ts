@@ -17,7 +17,7 @@ test.describe("2D floor plan violation marker real-click accessibility", () => {
     const selectedFinding = page.getByTestId("selected-finding");
     const selectedDevice = page.getByTestId("selected-device");
 
-    // Wait for FindingsOverlay container measurement to flip near-edge badges.
+    // Wait for FindingsOverlay container measurement to flip near-edge badges and cull off-viewport badges.
     const rightEdgeBadge = page.locator('[data-finding-marker="f-right-edge"]');
     const rightEdgeGroup = rightEdgeBadge.locator("xpath=ancestor::*[@data-finding-group]");
     await expect(rightEdgeGroup).toHaveAttribute("data-placement", "top-left");
@@ -25,6 +25,12 @@ test.describe("2D floor plan violation marker real-click accessibility", () => {
     const topRightBadge = page.locator('[data-finding-marker="f-top-right"]');
     const topRightGroup = topRightBadge.locator("xpath=ancestor::*[@data-finding-group]");
     await expect(topRightGroup).toHaveAttribute("data-placement", "bottom-left");
+
+    // Off-viewport devices (including one at the exact same Y as dev-right-edge) must NOT get clamped onto the frame.
+    await expect(page.locator('[data-finding-marker="f-offscreen-right"]')).toHaveCount(0);
+    await expect(page.locator('[data-finding-marker="f-offscreen-bottom"]')).toHaveCount(0);
+    await expect(page.locator('[data-device-id="dev-offscreen-right"]')).toHaveCount(0);
+    await expect(page.locator('[data-device-id="dev-offscreen-bottom"]')).toHaveCount(0);
 
     // Verify all near-edge badges render strictly inside the clipped stage bounding box.
     const stageBox = await stage.boundingBox();
