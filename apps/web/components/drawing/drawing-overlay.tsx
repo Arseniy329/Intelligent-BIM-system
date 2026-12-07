@@ -4,6 +4,7 @@ import type { Device, Room } from "@bim/contracts";
 import { useEffect, useId, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { DrawingViewportController } from "@/lib/drawing/viewer-adapter";
 import { observeOverlayViewport, projectDevice, projectRoom, roomLabelPlacement } from "@/lib/drawing/overlay-geometry";
+import { PLAN_MARKER_LAYOUT } from "@/lib/drawing/marker-layout";
 import tokens from "../../../../tokens.json";
 import { deviceLabel, DeviceSymbol } from "./device-symbol";
 import type { Rule } from "@/lib/api/rules";
@@ -20,9 +21,21 @@ const overlayTheme = {
   "--room-stroke": tokens.color.plan.roomStroke,
   "--room-opacity": tokens.opacity.plan.roomDefault,
   "--room-stroke-width": tokens.borderWidth.roomDefault,
-  "--marker-size": tokens.size.iconMd,
+  "--marker-size": `${PLAN_MARKER_LAYOUT.deviceIconSizePx}px`,
+  "--marker-smoke-size": `${PLAN_MARKER_LAYOUT.smokeDetectorIconSizePx}px`,
+  "--marker-halo-size": `${PLAN_MARKER_LAYOUT.deviceHaloSizePx}px`,
   "--marker-hover-size": tokens.size.iconLg,
-  "--marker-target": tokens.size.planMarkerHitTarget,
+  "--marker-target": `${PLAN_MARKER_LAYOUT.deviceHitTargetPx}px`,
+  "--marker-outline": tokens.color.plan.markerOutline,
+  "--marker-border-width": tokens.borderWidth.deviceDefault,
+  "--device-smoke-color": tokens.color.plan.deviceSmoke,
+  "--device-heat-color": tokens.color.plan.deviceHeat,
+  "--device-manual-color": tokens.color.plan.deviceManualCallPoint,
+  "--device-sounder-color": tokens.color.plan.deviceSounder,
+  "--z-rooms": String(PLAN_MARKER_LAYOUT.zIndex.rooms),
+  "--z-room-labels": String(PLAN_MARKER_LAYOUT.zIndex.roomLabels),
+  "--z-device-markers": String(PLAN_MARKER_LAYOUT.zIndex.deviceMarkers),
+  "--z-tooltips": String(PLAN_MARKER_LAYOUT.zIndex.tooltips),
   "--overlay-font-size": tokens.typography.fontSize.xs,
   "--overlay-line-height": tokens.typography.lineHeight.xs,
   "--tooltip-bg": tokens.color.planPanel.tooltipBg,
@@ -116,7 +129,7 @@ export function DrawingOverlay({
   const activeId = hovered ?? focused;
   const active = activeId === dismissed ? undefined : projected.devices.find(({ device }) => device.id === activeId);
   const tooltipWidth = Math.min(parseFloat(tokens.component.planTooltip.maxWidth), Math.max(0, viewport.width - 16));
-  const tooltipGap = parseFloat(tokens.size.planMarkerHitTarget) / 2 + parseFloat(tokens.component.planTooltip.offset);
+  const tooltipGap = PLAN_MARKER_LAYOUT.deviceHitTargetPx / 2 + parseFloat(tokens.component.planTooltip.offset);
   const below = active ? active.point.y < viewport.height / 2 : false;
 
   return (
@@ -179,6 +192,7 @@ export function DrawingOverlay({
       ))}
       {projected.devices.map(({ device, point }) => (
         <button key={device.id} type="button" className={styles.deviceMarker} data-device-id={device.id}
+          data-device-type={device.type}
           data-selected={selectedDeviceId === device.id || undefined}
           style={{ left: point.x, top: point.y }} aria-label={`${deviceLabel(device.type)} · ${roomName(device)} · ${RULE_STATE_LABELS[deviceRuleState(device, rules)]}`}
           data-rule-state={deviceRuleState(device, rules)}
@@ -189,7 +203,9 @@ export function DrawingOverlay({
           onFocus={() => { setFocused(device.id); setDismissed(null); }}
           onBlur={() => setFocused(null)}
           onKeyDown={(event) => { if (event.key === "Escape") setDismissed(device.id); }}>
-          <DeviceSymbol type={device.type} />
+          <span className={styles.deviceIcon} data-device-halo="">
+            <DeviceSymbol type={device.type} />
+          </span>
           {deviceRuleState(device, rules) !== "verified" && <span aria-hidden="true" className={styles.ruleIndicator} data-review={deviceRuleState(device, rules) === "needs_review"}>?</span>}
         </button>
       ))}

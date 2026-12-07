@@ -61,7 +61,7 @@
 .toolbar button[aria-pressed="true"] { border-color: var(--viewer-focus); background: var(--viewer-hover); }
 
 .overlay { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
-.roomPolygons { position: absolute; inset: 0; width: 100%; height: 100%; }
+.roomPolygons { position: absolute; inset: 0; width: 100%; height: 100%; z-index: var(--z-rooms, 1); }
 .roomPolygons polygon {
   fill: var(--room-fill);
   fill-opacity: var(--room-opacity);
@@ -79,6 +79,7 @@
 }
 .roomLabel {
   position: absolute;
+  z-index: var(--z-room-labels, 2);
   box-sizing: border-box;
   padding: 4px;
   overflow: hidden;
@@ -104,6 +105,7 @@
 .roomLabel span:first-child { font-weight: 600; }
 .viewer .deviceMarker {
   position: absolute;
+  z-index: var(--z-device-markers, 4);
   transform: translate(-50%, -50%);
   display: grid;
   place-items: center;
@@ -113,18 +115,60 @@
   min-height: 0;
   padding: 0;
   border: 0;
+  border-radius: 999px;
   background: transparent;
   pointer-events: auto;
 }
 .viewer .deviceMarker:hover:not(:disabled) { background: transparent; }
-.deviceMarker img {
-  width: 20px;
-  height: 20px;
+.deviceIcon {
+  display: grid;
+  place-items: center;
+  width: var(--marker-halo-size, 28px);
+  height: var(--marker-halo-size, 28px);
+  border-radius: 999px;
+  background: var(--marker-outline, #ffffff);
+  border: var(--marker-border-width, 1.5px) solid var(--device-ring-color, #334155);
+  box-shadow: 0 0 0 2px var(--marker-outline, #ffffff), 0 2px 6px rgba(15, 23, 42, 0.28);
+  transition: transform 120ms ease, box-shadow 120ms ease;
+}
+.deviceMarker[data-device-type="smoke_detector"] .deviceIcon {
+  --device-ring-color: var(--device-smoke-color, #2563eb);
+}
+.deviceMarker[data-device-type="heat_detector"] .deviceIcon {
+  --device-ring-color: var(--device-heat-color, #b45309);
+}
+.deviceMarker[data-device-type="manual_call_point"] .deviceIcon {
+  --device-ring-color: var(--device-manual-color, #dc2626);
+  border-radius: 7px;
+}
+.deviceMarker[data-device-type="sounder"] .deviceIcon {
+  --device-ring-color: var(--device-sounder-color, #15803d);
+}
+.deviceMarker[data-device-type="facp"] .deviceIcon {
+  --device-ring-color: #9d174d;
+  border-radius: 7px;
+}
+.viewer .deviceMarker:hover:not(:disabled) .deviceIcon,
+.viewer .deviceMarker:focus-visible .deviceIcon {
+  transform: scale(1.1);
+  box-shadow: 0 0 0 2px var(--marker-outline, #ffffff), 0 3px 10px rgba(15, 23, 42, 0.34);
+}
+.deviceMarker img,
+.deviceMarker svg {
+  width: var(--marker-size, 20px);
+  height: var(--marker-size, 20px);
   overflow: visible;
+  display: block;
+}
+.deviceMarker[data-device-type="smoke_detector"] img {
+  width: var(--marker-smoke-size, 22px);
+  height: var(--marker-smoke-size, 22px);
 }
 .deviceMarker:focus-visible { outline: 2px solid var(--viewer-focus); outline-offset: 2px; }
 .deviceTooltip {
   position: absolute;
+  z-index: var(--z-tooltips, 6);
+  pointer-events: none;
   box-sizing: border-box;
   overflow: hidden;
   overflow-wrap: anywhere;
@@ -143,6 +187,7 @@
 
 .message {
   position: absolute;
+  z-index: 7;
   inset: 0;
   display: flex;
   flex-direction: column;
@@ -157,8 +202,20 @@
 .roomPolygons polygon[data-room-state="default"] { fill: #e2e8f0; fill-opacity: .08; stroke: #64748b; stroke-dasharray: none; }
 .roomPolygons polygon[data-room-state="confirmed"] { fill: #12b983; fill-opacity: .10; stroke: #0d8e64; stroke-dasharray: none; }
 .roomPolygons polygon[data-room-state="review"] { fill: #f09a20; fill-opacity: .12; stroke: #b45309; stroke-dasharray: 4 4; }
-.viewer .deviceMarker[data-selected="true"]::before { content: ""; position: absolute; width: 28px; height: 28px; border: 2px solid #2563eb; border-radius: 4px; }
-.editOverlay { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: crosshair; }
+.viewer .deviceMarker[data-selected="true"]::before {
+  content: "";
+  position: absolute;
+  width: calc(var(--marker-halo-size, 28px) + 8px);
+  height: calc(var(--marker-halo-size, 28px) + 8px);
+  border: 2px solid #2563eb;
+  border-radius: 999px;
+  pointer-events: none;
+}
+.viewer .deviceMarker[data-selected="true"][data-device-type="manual_call_point"]::before,
+.viewer .deviceMarker[data-selected="true"][data-device-type="facp"]::before {
+  border-radius: 10px;
+}
+.editOverlay { position: absolute; inset: 0; z-index: 5; width: 100%; height: 100%; touch-action: none; cursor: crosshair; }
 .editPolygon { fill: #2563eb; fill-opacity: .15; stroke: #2563eb; stroke-width: 2; pointer-events: none; }
 .editVertex { fill: white; stroke: #2563eb; stroke-width: 2; cursor: grab; }
 .editVertex:focus { outline: none; stroke-width: 4; }
@@ -176,7 +233,7 @@
 .legendSymbol img { display: block; }
 .deviceLegend ul:last-child { margin-bottom: 0; }
 .ruleLegend { margin: 12px 0 0; color: var(--viewer-muted); }
-.ruleIndicator { position: absolute; top: 0; right: 0; width: 16px; height: 16px; border-radius: 50%; background: var(--viewer-surface); color: var(--viewer-muted); border: 1px solid currentColor; font: 700 12px/14px sans-serif; }
+.ruleIndicator { position: absolute; bottom: -1px; right: -1px; width: 14px; height: 14px; border-radius: 50%; background: var(--viewer-surface); color: var(--viewer-muted); border: 1px solid currentColor; box-shadow: 0 0 0 1.5px var(--marker-outline, #ffffff); font: 700 10px/12px sans-serif; }
 .ruleIndicator[data-review="true"], .reviewKey { color: var(--bim-color-semantic-warning, #B45309); background: var(--bim-color-semantic-warning-bg, #FFFBEB); }
 @media(max-width: 1200px) { .modes { margin-right: 0; } .viewer .modes button { width: auto; } .workPanel { flex-basis: 190px; margin-left: 16px; margin-right: 16px; } }
 @media(max-width: 767px) { .planBody { flex-direction: column; align-items: stretch; } .stage { flex: auto; height: 420px; } .workPanel { flex: auto; margin: 16px; } }
