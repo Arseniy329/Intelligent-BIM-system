@@ -30,6 +30,7 @@ class FakeTable:
         self._operation = "select"
         self._values: Any = None
         self._filters: list[tuple[str, Any]] = []
+        self._neq_filters: list[tuple[str, Any]] = []
         self._in_filters: list[tuple[str, set[str]]] = []
         self._single = False
 
@@ -63,6 +64,10 @@ class FakeTable:
         self._filters.append((column, value))
         return self
 
+    def neq(self, column: str, value: Any) -> "FakeTable":
+        self._neq_filters.append((column, value))
+        return self
+
     def in_(self, column: str, values: Iterable[Any]) -> "FakeTable":
         self._in_filters.append((column, {str(v) for v in values}))
         return self
@@ -76,6 +81,7 @@ class FakeTable:
 
     def execute(self) -> MagicMock:
         operation, values, filters = self._operation, self._values, self._filters
+        neq_filters = self._neq_filters
         in_filters = self._in_filters
         single = self._single
         self._reset()
@@ -83,6 +89,7 @@ class FakeTable:
             row
             for row in self.rows
             if all(str(row.get(column)) == str(value) for column, value in filters)
+            and all(str(row.get(column)) != str(value) for column, value in neq_filters)
             and all(str(row.get(column)) in allowed for column, allowed in in_filters)
         ]
 
