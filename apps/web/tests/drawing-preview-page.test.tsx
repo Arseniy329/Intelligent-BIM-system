@@ -13,6 +13,7 @@ vi.mock("@/lib/supabase/server", () => ({
 vi.mock("next/navigation", () => ({ redirect: vi.fn(() => { throw new Error("redirect:/login"); }) }));
 vi.mock("@/components/drawing/drawing-preview", () => ({ DrawingPreview: () => <div>Drawing preview</div> }));
 vi.mock("@/components/drawing/drawing-result-demo", () => ({ DrawingResultDemo: () => <div>Drawing result demo</div> }));
+vi.mock("@/components/drawing/violation-markers-harness", () => ({ ViolationMarkersHarness: () => <div>Violation markers harness</div> }));
 vi.mock("@/components/layout/app-shell", () => ({ AppShell: ({ children }: { children: ReactNode }) => <main>{children}</main> }));
 
 beforeEach(() => { vi.clearAllMocks(); getClaims.mockResolvedValue({ data: null, error: null }); });
@@ -65,4 +66,5 @@ it("keeps production authentication and disables result mocks even with the demo
   await expect(ProtectedLayout({ children: "Drawing" })).rejects.toThrow("redirect:/login");
   getClaims.mockResolvedValue({ data: { claims: { sub: "test-user" } }, error: null });
   expect(renderToStaticMarkup(await DrawingPreviewPage({ searchParams: Promise.resolve({ result: "true" }) }))).toContain("Drawing preview");
+  expect(renderToStaticMarkup(await DrawingPreviewPage({ searchParams: Promise.resolve({ harness: "violation-markers" }) }))).toContain("Drawing preview");
 });

@@ -25,9 +25,23 @@
 .panel button:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }
 .overlay { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
 .geometry { width: 100%; height: 100%; position: absolute; inset: 0; z-index: var(--z-finding-geometry, 2); pointer-events: none; }
-.group { position: absolute; z-index: var(--z-violation-badges, 3); display: flex; flex-wrap: wrap; align-items: center; gap: 3px; transform: translate(-50%, -50%); max-width: 160px; pointer-events: none; padding: 0; }
-.group[data-anchor="device"],
-.group[data-anchor="device-nearby"] { transform: translate(0, -100%); }
+.group {
+  position: absolute;
+  z-index: var(--z-violation-badges, 3);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--violation-badge-gap, 3px);
+  width: max-content;
+  max-width: var(--violation-group-max-width, 160px);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  padding: 0;
+}
+.group[data-placement="top-right"] { transform: translate(0, -100%); }
+.group[data-placement="top-left"] { transform: translate(-100%, -100%); justify-content: flex-end; }
+.group[data-placement="bottom-right"] { transform: translate(0, 0); }
+.group[data-placement="bottom-left"] { transform: translate(-100%, 0); justify-content: flex-end; }
 .overlay .group .marker {
   position: static;
   transform: none;

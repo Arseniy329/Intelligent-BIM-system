@@ -2,13 +2,18 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Device, Finding } from "@bim/contracts";
+import type { Device, Finding, Room } from "@bim/contracts";
 import DrawingCanvas from "@/components/drawing/drawing-canvas";
 import { DrawingOverlay } from "@/components/drawing/drawing-overlay";
 import { FindingsOverlay } from "@/components/drawing/findings-overlay";
 import { INITIAL_PLAN_LAYERS } from "@/components/drawing/plan-layers";
 import { DEMO_RESULT } from "@/lib/drawing/demo-drawing";
-import { PLAN_MARKER_LAYOUT, placeViolationBadgeGroup } from "@/lib/drawing/marker-layout";
+import {
+  PLAN_MARKER_LAYOUT,
+  estimateViolationGroupSize,
+  placeViolationBadgeGroup,
+  resolveFindingAnchor,
+} from "@/lib/drawing/marker-layout";
 import type { DrawingViewportController } from "@/lib/drawing/viewer-adapter";
 
 const { mockAdapter } = vi.hoisted(() => {
@@ -80,7 +85,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("marker layout & z-index hierarchy", () => {
+describe("marker layout, anchor merging & edge-aware placement", () => {
   it("enforces strict z-index order so device markers always paint above violation overlays", () => {
     const { zIndex } = PLAN_MARKER_LAYOUT;
     expect(zIndex.rooms).toBeLessThan(zIndex.findingGeometry);
@@ -92,11 +97,15 @@ describe("marker layout & z-index hierarchy", () => {
 
   it("places device violation badges outside both the device halo and circular hit target", () => {
     const deviceCenter = { x: 200, y: 150 };
-    const placed = placeViolationBadgeGroup(deviceCenter, true);
+    const placed = placeViolationBadgeGroup(deviceCenter, "device", {
+      bounds: { width: 800, height: 500 },
+      groupSize: estimateViolationGroupSize([1]),
+    });
     expect(placed).toEqual({
       x: 200 + PLAN_MARKER_LAYOUT.violationOffsetXPx,
       y: 150 - PLAN_MARKER_LAYOUT.violationOffsetYPx,
       anchor: "device",
+      corner: "top-right",
     });
 
     // Bottom-left corner sits at (placed.x, placed.y); pill semicircle center is shifted by +r, -r.
@@ -108,17 +117,51 @@ describe("marker layout & z-index hierarchy", () => {
     expect(centerDistance).toBeGreaterThan(minNonOverlappingDistance);
   });
 
-  it("shifts room-level findings away from nearby devices while keeping open room findings centered", () => {
-    const devices = [{ x: 100, y: 100 }];
-    const nearDevice = placeViolationBadgeGroup({ x: 108, y: 94 }, false, devices);
-    expect(nearDevice).toEqual({
-      x: 100 + PLAN_MARKER_LAYOUT.violationOffsetXPx,
-      y: 100 - PLAN_MARKER_LAYOUT.violationOffsetYPx,
-      anchor: "device-nearby",
-    });
+  it("flips horizontally to top-left when a device is near the right edge of the container", () => {
+    const bounds = { width: 800, height: 500 };
+    const groupSize = estimateViolationGroupSize([1]);
+    // Device 5px from right edge
+    const placed = placeViolationBadgeGroup({ x: 795, y: 250 }, "device", { bounds, groupSize });
 
-    const clearRoom = placeViolationBadgeGroup({ x: 300, y: 260 }, false, devices);
-    expect(clearRoom).toEqual({ x: 300, y: 260, anchor: "room" });
+    expect(placed).toEqual({
+      x: 795 - PLAN_MARKER_LAYOUT.violationOffsetXPx,
+      y: 250 - PLAN_MARKER_LAYOUT.violationOffsetYPx,
+      anchor: "device",
+      corner: "top-left",
+    });
+    // Full group fits strictly inside [edgePadding, width - edgePadding]
+    expect(placed.x - groupSize.width).toBeGreaterThanOrEqual(PLAN_MARKER_LAYOUT.violationEdgePaddingPx);
+    expect(placed.x).toBeLessThanOrEqual(bounds.width - PLAN_MARKER_LAYOUT.violationEdgePaddingPx);
+  });
+
+  it("flips vertically to bottom-right near the top edge and bottom-left near the top-right corner", () => {
+    const bounds = { width: 800, height: 500 };
+    const groupSize = estimateViolationGroupSize([1, 2]);
+
+    const nearTop = placeViolationBadgeGroup({ x: 300, y: 12 }, "device", { bounds, groupSize });
+    expect(nearTop.corner).toBe("bottom-right");
+    expect(nearTop.y).toBe(12 + PLAN_MARKER_LAYOUT.violationOffsetYPx);
+
+    const nearTopRight = placeViolationBadgeGroup({ x: 795, y: 12 }, "device", { bounds, groupSize });
+    expect(nearTopRight.corner).toBe("bottom-left");
+    expect(nearTopRight.x).toBe(795 - PLAN_MARKER_LAYOUT.violationOffsetXPx);
+    expect(nearTopRight.y).toBe(12 + PLAN_MARKER_LAYOUT.violationOffsetYPx);
+    expect(nearTopRight.x - groupSize.width).toBeGreaterThanOrEqual(PLAN_MARKER_LAYOUT.violationEdgePaddingPx);
+    expect(nearTopRight.y + groupSize.height).toBeLessThanOrEqual(bounds.height - PLAN_MARKER_LAYOUT.violationEdgePaddingPx);
+  });
+
+  it("resolves a device finding and a nearby room finding to the exact same canonical anchor key", () => {
+    const devices = [{ id: "dev-1", point: { x: 100, y: 100 } }];
+    const deviceAnchor = resolveFindingAnchor({ x: 100, y: 100 }, { x: 1000, y: 1000 }, "dev-1", devices);
+    const nearbyRoomAnchor = resolveFindingAnchor({ x: 108, y: 94 }, { x: 1160, y: 1120 }, undefined, devices);
+    const distantRoomAnchor = resolveFindingAnchor({ x: 300, y: 260 }, { x: 5000, y: 4000 }, undefined, devices);
+
+    expect(deviceAnchor.key).toBe("device:dev-1");
+    expect(nearbyRoomAnchor.key).toBe("device:dev-1");
+    expect(nearbyRoomAnchor.point).toEqual({ x: 100, y: 100 });
+    expect(nearbyRoomAnchor.anchor).toBe("device-nearby");
+    expect(distantRoomAnchor.key).toBe("room:5000:4000");
+    expect(distantRoomAnchor.anchor).toBe("room");
   });
 });
 
@@ -180,6 +223,7 @@ describe("device & violation marker visibility across all device categories", ()
 
       const group = findingButton.closest("[data-finding-group]") as HTMLElement;
       expect(group).toHaveAttribute("data-anchor", "device");
+      expect(group).toHaveAttribute("data-placement", "top-right");
       expect(parseFloat(group.style.left)).toBeCloseTo(deviceLeft + PLAN_MARKER_LAYOUT.violationOffsetXPx, 3);
       expect(parseFloat(group.style.top)).toBeCloseTo(deviceTop - PLAN_MARKER_LAYOUT.violationOffsetYPx, 3);
 
@@ -230,31 +274,118 @@ describe("device & violation marker visibility across all device categories", ()
     }
   });
 
-  it("keeps multiple violations on a single device offset in one corner group and individually selectable", () => {
+  it("merges a device finding and a nearby room finding from different points into one non-overlapping group", () => {
     vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => { cb(0); return 1; });
     vi.stubGlobal("cancelAnimationFrame", vi.fn());
 
-    const heat = DEMO_RESULT.devices[1];
-    const first = makeDeviceFinding(heat, "f-heat-1", "critical", "Перше порушення теплового");
-    const second = makeDeviceFinding(heat, "f-heat-2", "warning", "Друге порушення теплового");
+    const room: Room = {
+      id: "room-merged",
+      drawingId: "d1",
+      name: "Кабінет",
+      type: "office",
+      height: 3,
+      area: 20,
+      // Center is (200, 200) in world/screen coordinates
+      polygon: [{ x: 100, y: 100 }, { x: 300, y: 100 }, { x: 300, y: 300 }, { x: 100, y: 300 }],
+    };
+    const device: Device = {
+      id: "dev-merged",
+      drawingId: "d1",
+      roomId: room.id,
+      type: "smoke_detector",
+      // 10px away from room center -> different initial coordinates, within deviceCollisionRadiusPx
+      position: { x: 208, y: 194 },
+      layer: "FIRE_DEVICES",
+    };
+    const deviceFinding = makeDeviceFinding(device, "f-device", "critical", "Порушення приладу");
+    const roomFinding: Finding = {
+      id: "f-room",
+      drawingId: "d1",
+      roomId: room.id,
+      deviceId: null,
+      ruleId: "rule-2",
+      severity: "warning",
+      message: "Порушення приміщення поруч із приладом",
+      document: "ДБН В.2.5-56",
+      clause: "7.3",
+      ruleStatus: "verified",
+    };
+
+    const controller: DrawingViewportController = {
+      worldToScreen: (p) => p,
+      screenToWorld: (p) => p,
+      getViewport: () => ({ center: { x: 400, y: 250 }, width: 800 }),
+      subscribeViewportChange: () => () => {},
+      fitToDrawing: vi.fn(),
+      zoomBy: vi.fn(),
+      focusPoint: vi.fn(),
+    };
     const onSelect = vi.fn();
-    const controller = makeController(0.05);
 
     const { container } = render(
-      <FindingsOverlay controller={controller} findings={[first, second]} rooms={DEMO_RESULT.rooms} devices={[heat]} onSelect={onSelect} />,
+      <FindingsOverlay
+        controller={controller}
+        findings={[roomFinding, deviceFinding]}
+        rooms={[room]}
+        devices={[device]}
+        onSelect={onSelect}
+      />,
     );
 
+    // Must be merged into ONE group, not two overlapping groups at the same coordinates!
     const groups = container.querySelectorAll("[data-finding-group]");
     expect(groups).toHaveLength(1);
     expect(groups[0]).toHaveAttribute("data-anchor", "device");
 
-    const screenPoint = controller.worldToScreen(heat.position);
-    expect(parseFloat((groups[0] as HTMLElement).style.left)).toBeCloseTo(screenPoint.x + PLAN_MARKER_LAYOUT.violationOffsetXPx, 3);
-    expect(parseFloat((groups[0] as HTMLElement).style.top)).toBeCloseTo(screenPoint.y - PLAN_MARKER_LAYOUT.violationOffsetYPx, 3);
+    const buttons = groups[0].querySelectorAll("button[data-finding-marker]");
+    expect(buttons).toHaveLength(2);
 
-    fireEvent.click(container.querySelector('[data-finding-marker="f-heat-1"]')!);
-    fireEvent.click(container.querySelector('[data-finding-marker="f-heat-2"]')!);
-    expect(onSelect).toHaveBeenNthCalledWith(1, first);
-    expect(onSelect).toHaveBeenNthCalledWith(2, second);
+    fireEvent.click(container.querySelector('[data-finding-marker="f-room"]')!);
+    fireEvent.click(container.querySelector('[data-finding-marker="f-device"]')!);
+    expect(onSelect).toHaveBeenNthCalledWith(1, roomFinding);
+    expect(onSelect).toHaveBeenNthCalledWith(2, deviceFinding);
+  });
+
+  it("flips a near-right-edge device's violation group to top-left when container bounds are measured", () => {
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => { cb(0); return 1; });
+    vi.stubGlobal("cancelAnimationFrame", vi.fn());
+
+    const edgeDevice: Device = {
+      id: "dev-edge",
+      drawingId: "d1",
+      roomId: null,
+      type: "heat_detector",
+      position: { x: 795, y: 240 },
+      layer: "FIRE_DEVICES",
+    };
+    const edgeFinding = makeDeviceFinding(edgeDevice, "f-edge", "critical", "Порушення біля правого краю");
+    const controller: DrawingViewportController = {
+      worldToScreen: (p) => p,
+      screenToWorld: (p) => p,
+      getViewport: () => ({ center: { x: 400, y: 250 }, width: 800 }),
+      subscribeViewportChange: () => () => {},
+      fitToDrawing: vi.fn(),
+      zoomBy: vi.fn(),
+      focusPoint: vi.fn(),
+    };
+
+    const prevWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
+    const prevHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight");
+    Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, value: 800 });
+    Object.defineProperty(HTMLElement.prototype, "clientHeight", { configurable: true, value: 500 });
+    try {
+      const { container } = render(
+        <FindingsOverlay controller={controller} findings={[edgeFinding]} rooms={[]} devices={[edgeDevice]} />,
+      );
+      const group = container.querySelector("[data-finding-group]") as HTMLElement;
+      expect(group).toHaveAttribute("data-placement", "top-left");
+      expect(parseFloat(group.style.left)).toBeCloseTo(795 - PLAN_MARKER_LAYOUT.violationOffsetXPx, 3);
+      expect(parseFloat(group.style.top)).toBeCloseTo(240 - PLAN_MARKER_LAYOUT.violationOffsetYPx, 3);
+    } finally {
+      if (prevWidth) Object.defineProperty(HTMLElement.prototype, "clientWidth", prevWidth);
+      else Reflect.deleteProperty(HTMLElement.prototype, "clientWidth");
+      if (prevHeight) Object.defineProperty(HTMLElement.prototype, "clientHeight", prevHeight);
+      else Reflect.deleteProperty(HTMLElement.prototype, "clientHeight");
+    }
   });
 });
