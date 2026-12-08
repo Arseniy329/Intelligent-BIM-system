@@ -31,9 +31,11 @@ import {
 import { useRoomTypes, getRoomTypeName } from "@/lib/rooms/room-types-api";
 import type { Rule } from "@/lib/api/rules";
 import {
+  HEIGHT_UNVERIFIED_TEXT,
   INSUFFICIENT_DATA_TEXT,
   isRoomTypeAssigned,
   resolveRulesForRoom,
+  resolveRulesForZonedRoom,
 } from "@/lib/rules/room-type-rules";
 import {
   Table,
@@ -90,6 +92,129 @@ function parseZoneHeight(value: string): number | null {
   if (!/^\d+(\.\d+)?$/.test(normalized)) return null;
   const parsed = Number.parseFloat(normalized);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+}
+
+function RuleResolutionSummary({
+  applicableRules,
+  specificRuleIds,
+  heightUnverifiedRules,
+  roomTypeCode,
+  scope,
+  onViewRulesForType,
+}: {
+  applicableRules: Rule[];
+  specificRuleIds: ReadonlySet<string>;
+  heightUnverifiedRules: Rule[];
+  roomTypeCode: string;
+  scope: "room" | "zone";
+  onViewRulesForType?: (roomTypeCode: string) => void;
+}) {
+  if (applicableRules.length === 0 && heightUnverifiedRules.length === 0) {
+    return (
+      <span data-slot={`${scope}-rules-empty`} className="text-xs text-slate-500">
+        Правил для типу не знайдено
+      </span>
+    );
+  }
+
+  const previewApplicable = applicableRules.slice(0, 2);
+  const extraApplicable = applicableRules.length - previewApplicable.length;
+  const previewUnverified = heightUnverifiedRules.slice(0, 2);
+  const extraUnverified = heightUnverifiedRules.length - previewUnverified.length;
+  const totalCount = applicableRules.length + heightUnverifiedRules.length;
+
+  return (
+    <div className="space-y-1.5 text-xs">
+      {previewApplicable.length > 0 && (
+        <div data-slot={`${scope}-applicable-rules`} className="space-y-1">
+          <ul className="space-y-1">
+            {previewApplicable.map((rule) => {
+              const isSpecific = specificRuleIds.has(rule.id);
+              const needsReview =
+                rule.status === "needs_verification" || rule.status === "needs_review";
+              return (
+                <li key={rule.id} data-rule-applicability="applicable" className="leading-snug">
+                  <div className="flex flex-wrap items-center gap-1">
+                    <span
+                      className={cn(
+                        "inline-flex items-center rounded px-1.5 py-0.25 text-[10px] font-medium",
+                        isSpecific
+                          ? "bg-sky-50 text-sky-800 border border-sky-200"
+                          : "bg-slate-100 text-slate-700 border border-slate-200",
+                      )}
+                    >
+                      {isSpecific ? "Для типу" : "Загальне"}
+                    </span>
+                    {needsReview && (
+                      <span
+                        title="Треба перевірити"
+                        className="inline-flex items-center rounded bg-amber-50 px-1 text-[10px] font-semibold text-amber-800 border border-amber-200"
+                      >
+                        ?
+                      </span>
+                    )}
+                    <span
+                      className="font-medium text-slate-800 line-clamp-1"
+                      title={rule.rule}
+                    >
+                      {rule.rule}
+                    </span>
+                  </div>
+                  {(rule.document || rule.clause) && (
+                    <span className="block text-[11px] text-slate-500">
+                      {[rule.document, rule.clause].filter(Boolean).join(" · ")}
+                    </span>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+          {!onViewRulesForType && extraApplicable > 0 && (
+            <span className="block text-[11px] text-slate-500">+{extraApplicable} ще</span>
+          )}
+        </div>
+      )}
+
+      {previewUnverified.length > 0 && (
+        <div data-slot={`${scope}-height-unverified-rules`} className="space-y-1">
+          <ul className="space-y-1">
+            {previewUnverified.map((rule) => (
+              <li
+                key={rule.id}
+                data-rule-applicability="height_unverified"
+                className="leading-snug text-slate-600"
+              >
+                <div className="flex flex-wrap items-center gap-1">
+                  <span
+                    data-slot="rule-height-unverified-badge"
+                    className="inline-flex items-center rounded border border-amber-200 bg-amber-50 px-1.5 py-0.25 text-[10px] font-medium text-amber-800"
+                  >
+                    {HEIGHT_UNVERIFIED_TEXT}
+                  </span>
+                  <span className="line-clamp-1 text-slate-700" title={rule.rule}>
+                    {rule.rule}
+                  </span>
+                </div>
+              </li>
+            ))}
+          </ul>
+          {!onViewRulesForType && extraUnverified > 0 && (
+            <span className="block text-[11px] text-slate-500">+{extraUnverified} ще</span>
+          )}
+        </div>
+      )}
+
+      {onViewRulesForType && (
+        <button
+          type="button"
+          onClick={() => onViewRulesForType(roomTypeCode)}
+          className="text-[11px] font-semibold text-[var(--bim-color-brand-primary)] hover:underline cursor-pointer"
+        >
+          Усі правила ({totalCount}) →
+        </button>
+      )}
+    </div>
+  );
 }
 
 function ZoneHeightInput({
@@ -444,13 +569,15 @@ export function RoomsTable({
                       ) : rules === undefined ? (
                         <span className="text-xs text-slate-500">—</span>
                       ) : (() => {
-                        const roomHasZones = zones.some((z) => z.roomId === room.id);
-                        const resolution = resolveRulesForRoom(
-                          rules,
-                          room.roomType,
-                          roomHasZones ? null : room.height,
-                          catalog,
+                        const propRoomZones = zones.filter((z) => z.roomId === room.id);
+                        const embeddedRoomZones = (room.zones ?? []).filter(
+                          (z) => !propRoomZones.some((pz) => pz.id === z.id),
                         );
+                        const allRoomZones = [...propRoomZones, ...embeddedRoomZones];
+                        const resolution =
+                          allRoomZones.length > 0
+                            ? resolveRulesForZonedRoom(rules, room.roomType, allRoomZones, catalog)
+                            : resolveRulesForRoom(rules, room.roomType, room.height, catalog);
                         if (resolution.status !== "resolved") {
                           return (
                             <span
@@ -462,74 +589,16 @@ export function RoomsTable({
                             </span>
                           );
                         }
-                        if (resolution.applicableRules.length === 0) {
-                          return (
-                            <span data-slot="room-rules-empty" className="text-xs text-slate-500">
-                              Правил для типу не знайдено
-                            </span>
-                          );
-                        }
                         const specificIds = new Set(resolution.specificRules.map((item) => item.id));
-                        const previewRules = resolution.applicableRules.slice(0, 2);
-                        const extraCount = resolution.applicableRules.length - previewRules.length;
                         return (
-                          <div data-slot="room-applicable-rules" className="space-y-1 text-xs">
-                            <ul className="space-y-1">
-                              {previewRules.map((rule) => {
-                                const isSpecific = specificIds.has(rule.id);
-                                const needsReview =
-                                  rule.status === "needs_verification" || rule.status === "needs_review";
-                                return (
-                                  <li key={rule.id} className="leading-snug">
-                                    <div className="flex flex-wrap items-center gap-1">
-                                      <span
-                                        className={cn(
-                                          "inline-flex items-center rounded px-1.5 py-0.25 text-[10px] font-medium",
-                                          isSpecific
-                                            ? "bg-sky-50 text-sky-800 border border-sky-200"
-                                            : "bg-slate-100 text-slate-700 border border-slate-200",
-                                        )}
-                                      >
-                                        {isSpecific ? "Для типу" : "Загальне"}
-                                      </span>
-                                      {needsReview && (
-                                        <span
-                                          title="Треба перевірити"
-                                          className="inline-flex items-center rounded bg-amber-50 px-1 text-[10px] font-semibold text-amber-800 border border-amber-200"
-                                        >
-                                          ?
-                                        </span>
-                                      )}
-                                      <span
-                                        className="font-medium text-slate-800 line-clamp-1"
-                                        title={rule.rule}
-                                      >
-                                        {rule.rule}
-                                      </span>
-                                    </div>
-                                    {(rule.document || rule.clause) && (
-                                      <span className="block text-[11px] text-slate-500">
-                                        {[rule.document, rule.clause].filter(Boolean).join(" · ")}
-                                      </span>
-                                    )}
-                                  </li>
-                                );
-                              })}
-                            </ul>
-                            {onViewRulesForType ? (
-                              <button
-                                type="button"
-                                onClick={() => onViewRulesForType(resolution.roomTypeCode)}
-                                className="text-[11px] font-semibold text-[var(--bim-color-brand-primary)] hover:underline cursor-pointer"
-                              >
-                                Усі правила ({resolution.applicableRules.length}) →
-                              </button>
-                            ) : extraCount > 0 ? (
-                              <span className="block text-[11px] text-slate-500">
-                                +{extraCount} ще
-                              </span>
-                            ) : null}
-                          </div>
+                          <RuleResolutionSummary
+                            applicableRules={resolution.applicableRules}
+                            specificRuleIds={specificIds}
+                            heightUnverifiedRules={resolution.heightUnverifiedRules}
+                            roomTypeCode={resolution.roomTypeCode}
+                            scope="room"
+                            onViewRulesForType={onViewRulesForType}
+                          />
                         );
                       })()}
                     </TableCell>
@@ -653,9 +722,30 @@ export function RoomsTable({
                   {zones.filter(zone => zone.roomId === room.id).map((zone, index) => {
                     const draft = zoneEditor?.draft?.kind === "zone" && zoneEditor.draft.id === zone.id ? zoneEditor.draft : null;
                     const zoneLabel = zone.name || `Зона ${index + 1}`;
+                    const zoneResolution =
+                      rules !== undefined && !rulesLoading && !rulesError
+                        ? resolveRulesForRoom(rules, room.roomType, zone.height, catalog)
+                        : null;
                     return <TableRow key={`${room.id}:${zone.id}`} data-testid="room-zone-row" data-zone-id={zone.id} aria-label={`Зона ${zoneLabel} приміщення ${room.name}`} className="bg-slate-50/50">
                       <TableCell className="pl-8 text-sm font-medium text-muted-foreground">↳ {zoneLabel}</TableCell>
-                      <TableCell colSpan={2}><span className="text-xs text-slate-600">Частина {room.name} · {zone.area.toLocaleString("uk-UA")} м²</span></TableCell>
+                      <TableCell><span className="text-xs text-slate-600">Частина {room.name} · {zone.area.toLocaleString("uk-UA")} м²</span></TableCell>
+                      <TableCell>
+                        {!isRoomTypeAssigned(room.roomType) ? (
+                          <span data-slot="zone-rules-insufficient" className="text-xs text-slate-500">
+                            {INSUFFICIENT_DATA_TEXT}
+                          </span>
+                        ) : zoneResolution && zoneResolution.status === "resolved" ? (
+                          <RuleResolutionSummary
+                            applicableRules={zoneResolution.applicableRules}
+                            specificRuleIds={new Set(zoneResolution.specificRules.map((item) => item.id))}
+                            heightUnverifiedRules={zoneResolution.heightUnverifiedRules}
+                            roomTypeCode={zoneResolution.roomTypeCode}
+                            scope="zone"
+                          />
+                        ) : (
+                          <span className="text-xs text-slate-400">—</span>
+                        )}
+                      </TableCell>
                       <TableCell>
                         {isValidZoneHeight(zone.height) ? (
                           <span data-slot="zone-height-value" className="font-mono text-xs text-slate-800">
@@ -679,6 +769,10 @@ export function RoomsTable({
                     )
                     .map((zone, index) => {
                       const zoneLabel = zone.name || `Зона ${index + 1}`;
+                      const zoneResolution =
+                        rules !== undefined && !rulesLoading && !rulesError
+                          ? resolveRulesForRoom(rules, room.roomType, zone.height, catalog)
+                          : null;
                       return (
                       <TableRow
                         key={`${room.id}:${zone.id}`}
@@ -691,13 +785,30 @@ export function RoomsTable({
                         <TableCell className="pl-8 text-sm font-medium text-muted-foreground">
                           <span data-slot="zone-name">↳ {zoneLabel}</span>
                         </TableCell>
-                        <TableCell colSpan={2}>
+                        <TableCell>
                           <span className="text-xs text-slate-600">
                             Частина {room.name}
                             {typeof zone.area === "number"
                               ? ` · ${zone.area.toLocaleString("uk-UA")} м²`
                               : ""}
                           </span>
+                        </TableCell>
+                        <TableCell>
+                          {!isRoomTypeAssigned(room.roomType) ? (
+                            <span data-slot="zone-rules-insufficient" className="text-xs text-slate-500">
+                              {INSUFFICIENT_DATA_TEXT}
+                            </span>
+                          ) : zoneResolution && zoneResolution.status === "resolved" ? (
+                            <RuleResolutionSummary
+                              applicableRules={zoneResolution.applicableRules}
+                              specificRuleIds={new Set(zoneResolution.specificRules.map((item) => item.id))}
+                              heightUnverifiedRules={zoneResolution.heightUnverifiedRules}
+                              roomTypeCode={zoneResolution.roomTypeCode}
+                              scope="zone"
+                            />
+                          ) : (
+                            <span className="text-xs text-slate-400">—</span>
+                          )}
                         </TableCell>
                         <TableCell>
                           <div className="flex flex-col gap-1">

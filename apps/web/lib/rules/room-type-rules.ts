@@ -7,6 +7,7 @@ export const UNIVERSAL_ROOM_TYPE_FILTER = "__universal__";
 export const UNIVERSAL_ROOM_TYPE_LABEL = "Усі типи приміщень";
 export const UNIVERSAL_ROOM_TYPE_GROUP_LABEL = "Усі типи приміщень (загальні)";
 export const INSUFFICIENT_DATA_TEXT = "недостатньо даних";
+export const HEIGHT_UNVERIFIED_TEXT = "висоту не перевірено";
 
 export function isRoomTypeAssigned(roomType: string | null | undefined): roomType is string {
   if (typeof roomType !== "string") return false;
@@ -85,20 +86,49 @@ export function isRuleSpecificToRoomType(
   return rawTypes.some((raw) => normalizeRoomTypeCode(raw, catalog) === target);
 }
 
+export function hasRuleHeightBounds(
+  rule: Pick<Rule, "room_height_min" | "room_height_max">,
+): boolean {
+  return rule.room_height_min != null || rule.room_height_max != null;
+}
+
+export function isValidRoomHeight(height: number | null | undefined): height is number {
+  return typeof height === "number" && Number.isFinite(height) && height > 0;
+}
+
+export type RuleHeightEvaluation = "applicable" | "height_unverified" | "excluded";
+
+/**
+ * Evaluates a rule's height bounds against a single height value matching backend
+ * `select_rule_for_room` semantics:
+ * - Rules without height bounds are always `"applicable"` (even when height is unknown).
+ * - Rules with height bounds are `"height_unverified"` when height is unknown (never `"applicable"`).
+ * - When height is known, bounds are inclusive: `min <= height <= max`.
+ */
+export function evaluateRuleHeight(
+  rule: Pick<Rule, "room_height_min" | "room_height_max">,
+  height: number | null | undefined,
+): RuleHeightEvaluation {
+  if (!hasRuleHeightBounds(rule)) {
+    return "applicable";
+  }
+  if (!isValidRoomHeight(height)) {
+    return "height_unverified";
+  }
+  if (rule.room_height_min != null && height < rule.room_height_min) {
+    return "excluded";
+  }
+  if (rule.room_height_max != null && height > rule.room_height_max) {
+    return "excluded";
+  }
+  return "applicable";
+}
+
 export function matchesRuleHeight(
   rule: Pick<Rule, "room_height_min" | "room_height_max">,
   height: number | null | undefined,
 ): boolean {
-  if (typeof height !== "number" || !Number.isFinite(height) || height <= 0) {
-    return true;
-  }
-  if (rule.room_height_min != null && height < rule.room_height_min) {
-    return false;
-  }
-  if (rule.room_height_max != null && height > rule.room_height_max) {
-    return false;
-  }
-  return true;
+  return evaluateRuleHeight(rule, height) === "applicable";
 }
 
 export type RoomRulesResolution =
@@ -108,6 +138,7 @@ export type RoomRulesResolution =
       specificRules: [];
       generalRules: [];
       applicableRules: [];
+      heightUnverifiedRules: [];
     }
   | {
       status: "resolved";
@@ -115,11 +146,15 @@ export type RoomRulesResolution =
       specificRules: Rule[];
       generalRules: Rule[];
       applicableRules: Rule[];
+      heightUnverifiedRules: Rule[];
     };
 
 /**
- * Resolves which rules apply to a room based on its assigned type and optional height.
- * Per BIM-221 / BIM-248: without an assigned room type, returns "insufficient_data".
+ * Resolves which rules apply to a room (or single zone) based on its assigned type
+ * and height, aligned with backend `select_rule_for_room`:
+ * - Without an assigned room type, returns `"insufficient_data"`.
+ * - When height is unknown, unrestricted rules remain in `applicableRules`, while
+ *   height-constrained rules are classified in `heightUnverifiedRules` («висоту не перевірено»).
  */
 export function resolveRulesForRoom(
   rules: readonly Rule[],
@@ -134,22 +169,31 @@ export function resolveRulesForRoom(
       specificRules: [],
       generalRules: [],
       applicableRules: [],
+      heightUnverifiedRules: [],
     };
   }
 
   const roomTypeCode = normalizeRoomTypeCode(roomType, catalog);
   const specificRules: Rule[] = [];
   const generalRules: Rule[] = [];
+  const unverifiedSpecific: Rule[] = [];
+  const unverifiedGeneral: Rule[] = [];
 
   for (const rule of rules) {
-    if (!matchesRuleHeight(rule, height)) {
+    const rawTypes = parseRuleRoomTypes(rule);
+    const isUniversal = rawTypes.length === 0;
+    const isSpecific = !isUniversal && rawTypes.some((raw) => normalizeRoomTypeCode(raw, catalog) === roomTypeCode);
+    if (!isUniversal && !isSpecific) {
       continue;
     }
-    const rawTypes = parseRuleRoomTypes(rule);
-    if (rawTypes.length === 0) {
-      generalRules.push(rule);
-    } else if (rawTypes.some((raw) => normalizeRoomTypeCode(raw, catalog) === roomTypeCode)) {
-      specificRules.push(rule);
+
+    const heightEval = evaluateRuleHeight(rule, height);
+    if (heightEval === "applicable") {
+      if (isSpecific) specificRules.push(rule);
+      else generalRules.push(rule);
+    } else if (heightEval === "height_unverified") {
+      if (isSpecific) unverifiedSpecific.push(rule);
+      else unverifiedGeneral.push(rule);
     }
   }
 
@@ -159,6 +203,111 @@ export function resolveRulesForRoom(
     specificRules,
     generalRules,
     applicableRules: [...specificRules, ...generalRules],
+    heightUnverifiedRules: [...unverifiedSpecific, ...unverifiedGeneral],
+  };
+}
+
+export interface ZoneHeightInput {
+  id: string;
+  name?: string | null;
+  height?: number | null;
+}
+
+export interface ZoneRulesEntry {
+  zoneId: string;
+  zoneName: string;
+  height: number | null;
+  resolution: RoomRulesResolution;
+}
+
+export type ZonedRoomRulesResolution =
+  | {
+      status: "insufficient_data";
+      reason: string;
+      zones: [];
+      specificRules: [];
+      generalRules: [];
+      applicableRules: [];
+      heightUnverifiedRules: [];
+    }
+  | {
+      status: "resolved";
+      roomTypeCode: string;
+      zones: ZoneRulesEntry[];
+      specificRules: Rule[];
+      generalRules: Rule[];
+      applicableRules: Rule[];
+      heightUnverifiedRules: Rule[];
+    };
+
+/**
+ * Evaluates rules per zone for a zoned room (matching backend `build_placement_targets` +
+ * `select_rule_for_room`):
+ * - Each zone is evaluated independently against its own height (parent room height is ignored).
+ * - A height-restricted rule is applicable only if at least one zone with known height satisfies it.
+ * - A height-restricted rule that matches no known-height zone is placed in `heightUnverifiedRules`
+ *   only when at least one zone has unknown height; otherwise it is excluded completely.
+ */
+export function resolveRulesForZonedRoom(
+  rules: readonly Rule[],
+  roomType: string | null | undefined,
+  zones: readonly ZoneHeightInput[],
+  catalog?: RoomType[],
+): ZonedRoomRulesResolution {
+  if (!isRoomTypeAssigned(roomType)) {
+    return {
+      status: "insufficient_data",
+      reason: "Не обрано тип приміщення",
+      zones: [],
+      specificRules: [],
+      generalRules: [],
+      applicableRules: [],
+      heightUnverifiedRules: [],
+    };
+  }
+
+  const roomTypeCode = normalizeRoomTypeCode(roomType, catalog);
+  const specificById = new Map<string, Rule>();
+  const generalById = new Map<string, Rule>();
+  const unverifiedById = new Map<string, Rule>();
+
+  const zoneEntries: ZoneRulesEntry[] = zones.map((zone, index) => {
+    const zoneHeight = isValidRoomHeight(zone.height) ? zone.height : null;
+    const resolution = resolveRulesForRoom(rules, roomType, zoneHeight, catalog);
+    if (resolution.status === "resolved") {
+      for (const rule of resolution.specificRules) {
+        if (!specificById.has(rule.id)) specificById.set(rule.id, rule);
+      }
+      for (const rule of resolution.generalRules) {
+        if (!generalById.has(rule.id)) generalById.set(rule.id, rule);
+      }
+      for (const rule of resolution.heightUnverifiedRules) {
+        if (!unverifiedById.has(rule.id)) unverifiedById.set(rule.id, rule);
+      }
+    }
+    return {
+      zoneId: zone.id,
+      zoneName: zone.name?.trim() || `Зона ${index + 1}`,
+      height: zoneHeight,
+      resolution,
+    };
+  });
+
+  const specificRules = [...specificById.values()];
+  const generalRules = [...generalById.values()];
+  const applicableIds = new Set([...specificById.keys(), ...generalById.keys()]);
+  const heightUnverifiedRules = [...unverifiedById.values()].filter(
+    (rule) => !applicableIds.has(rule.id),
+  );
+
+  return {
+    status: "resolved",
+    roomTypeCode,
+    zones: zoneEntries,
+    specificRules,
+    generalRules,
+    applicableRules: [...specificRules, ...generalRules],
+    heightUnverifiedRules,
   };
 }
 

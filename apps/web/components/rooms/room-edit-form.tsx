@@ -7,7 +7,11 @@ import { cn } from "@/lib/utils";
 import type { Room, RoomZone } from "@/types/rooms";
 import { useRoomTypes } from "@/lib/rooms/room-types-api";
 import { parseHeightInput, HEIGHT_ERROR_MESSAGE } from "@/lib/rooms/validation";
-import { INSUFFICIENT_DATA_TEXT, resolveRulesForRoom } from "@/lib/rules/room-type-rules";
+import {
+  HEIGHT_UNVERIFIED_TEXT,
+  INSUFFICIENT_DATA_TEXT,
+  resolveRulesForRoom,
+} from "@/lib/rules/room-type-rules";
 
 export interface RoomEditFormProps {
   room: Room;
@@ -321,41 +325,69 @@ export function RoomEditForm({
                     </span>
                     . Оберіть тип приміщення, щоб побачити застосовні правила.
                   </p>
-                ) : resolution.applicableRules.length === 0 ? (
+                ) : resolution.applicableRules.length === 0 && resolution.heightUnverifiedRules.length === 0 ? (
                   <p className="text-xs text-[var(--bim-color-text-secondary)]">
                     Для цього типу приміщення та висоти правил у каталозі не знайдено.
                   </p>
                 ) : (
-                  <ul className="space-y-2 text-xs">
-                    {resolution.applicableRules.map((rule) => {
-                      const isSpecific = specificIds.has(rule.id);
-                      return (
-                        <li
-                          key={rule.id}
-                          className="rounded-lg border border-[var(--bim-color-border-default)] bg-[var(--bim-color-surface-subtle)] p-2.5 space-y-1"
-                        >
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span
-                              className={cn(
-                                "inline-flex items-center rounded px-1.5 py-0.25 text-[10px] font-medium",
-                                isSpecific
-                                  ? "bg-sky-50 text-sky-800 border border-sky-200"
-                                  : "bg-slate-100 text-slate-700 border border-slate-200",
-                              )}
+                  <div className="space-y-2.5">
+                    {resolution.applicableRules.length > 0 && (
+                      <ul className="space-y-2 text-xs">
+                        {resolution.applicableRules.map((rule) => {
+                          const isSpecific = specificIds.has(rule.id);
+                          return (
+                            <li
+                              key={rule.id}
+                              data-rule-applicability="applicable"
+                              className="rounded-lg border border-[var(--bim-color-border-default)] bg-[var(--bim-color-surface-subtle)] p-2.5 space-y-1"
                             >
-                              {isSpecific ? "Для типу" : "Загальне"}
-                            </span>
-                            <span className="font-medium text-[var(--bim-color-text-primary)]">
-                              {rule.rule}
-                            </span>
-                          </div>
-                          <p className="text-[11px] text-[var(--bim-color-text-secondary)]">
-                            {[rule.value, rule.document, rule.clause].filter(Boolean).join(" · ")}
-                          </p>
-                        </li>
-                      );
-                    })}
-                  </ul>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span
+                                  className={cn(
+                                    "inline-flex items-center rounded px-1.5 py-0.25 text-[10px] font-medium",
+                                    isSpecific
+                                      ? "bg-sky-50 text-sky-800 border border-sky-200"
+                                      : "bg-slate-100 text-slate-700 border border-slate-200",
+                                  )}
+                                >
+                                  {isSpecific ? "Для типу" : "Загальне"}
+                                </span>
+                                <span className="font-medium text-[var(--bim-color-text-primary)]">
+                                  {rule.rule}
+                                </span>
+                              </div>
+                              <p className="text-[11px] text-[var(--bim-color-text-secondary)]">
+                                {[rule.value, rule.document, rule.clause].filter(Boolean).join(" · ")}
+                              </p>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    )}
+                    {resolution.heightUnverifiedRules.length > 0 && (
+                      <ul className="space-y-2 text-xs" data-slot="room-edit-height-unverified-rules">
+                        {resolution.heightUnverifiedRules.map((rule) => (
+                          <li
+                            key={rule.id}
+                            data-rule-applicability="height_unverified"
+                            className="rounded-lg border border-amber-200 bg-amber-50/50 p-2.5 space-y-1"
+                          >
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="inline-flex items-center rounded border border-amber-200 bg-amber-50 px-1.5 py-0.25 text-[10px] font-medium text-amber-800">
+                                {HEIGHT_UNVERIFIED_TEXT}
+                              </span>
+                              <span className="font-medium text-[var(--bim-color-text-primary)]">
+                                {rule.rule}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-[var(--bim-color-text-secondary)]">
+                              {[rule.value, rule.document, rule.clause].filter(Boolean).join(" · ")}
+                            </p>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
                 )}
               </section>
             );

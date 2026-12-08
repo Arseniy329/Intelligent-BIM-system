@@ -10,18 +10,22 @@ import { fetchRules } from "@/lib/api/rules";
 import { DEFAULT_ROOM_TYPES } from "@/lib/rooms/room-types-api";
 import {
   ALL_ROOM_TYPES_FILTER,
+  HEIGHT_UNVERIFIED_TEXT,
   UNIVERSAL_ROOM_TYPE_FILTER,
+  evaluateRuleHeight,
   filterRulesByRoomType,
   formatRuleRoomTypeScope,
   groupRulesByRoomType,
+  matchesRuleHeight,
   normalizeRoomTypeCode,
   resolveRulesForRoom,
+  resolveRulesForZonedRoom,
 } from "@/lib/rules/room-type-rules";
 import { RoomsTable } from "@/components/rooms/rooms-table";
 import { RoomEditForm } from "@/components/rooms/room-edit-form";
 import { RulesTable } from "@/components/rules/rules-table";
 import { DrawingDetail } from "@/components/drawing/drawing-detail";
-import { formatBlockingActions, getRoomBlockingReasons, type Room } from "@/types/rooms";
+import { formatBlockingActions, getRoomBlockingReasons, type Room, type RoomWithZones } from "@/types/rooms";
 
 vi.mock("@/lib/api/rules", async (importOriginal) => {
   const original = await importOriginal<typeof import("@/lib/api/rules")>();
@@ -191,6 +195,85 @@ describe("room-type-rules resolution, filtering & grouping helpers (BIM-248)", (
     expect(groups[2].rules.map((r) => r.id)).toEqual(["r-kitchen-35", "r-kitchen-60"]);
     expect(groups[3].label).toBe("Усі типи приміщень (загальні)");
   });
+
+  it("aligns unknown-height and per-zone evaluation with backend select_rule_for_room semantics", () => {
+    const ruleFrom5m: Rule = {
+      id: "r-from-5m",
+      rule: "Сповіщувачі для приміщень висотою від 5 м",
+      value: "7 м",
+      room_type: null,
+      room_height_min: 5,
+      room_height_max: null,
+      document: "ДБН В.2.5-56:2014",
+      clause: "Додаток Б",
+      link: null,
+      status: "verified",
+      checked_at: "2026-12-04T10:00:00Z",
+    };
+    const unrestrictedRule: Rule = {
+      id: "r-unrestricted",
+      rule: "Загальна вимога без обмеження висоти",
+      value: "65 дБА",
+      room_type: null,
+      room_height_min: null,
+      room_height_max: null,
+      document: "ДСТУ EN 54-14:2021",
+      clause: "6.7.2",
+      link: null,
+      status: "verified",
+      checked_at: "2026-12-04T10:00:00Z",
+    };
+    const heightTestRules = [ruleFrom5m, unrestrictedRule];
+
+    // Inclusive boundary + unknown height semantics matching select_rule_for_room
+    expect(evaluateRuleHeight(ruleFrom5m, 4)).toBe("excluded");
+    expect(evaluateRuleHeight(ruleFrom5m, 5)).toBe("applicable");
+    expect(evaluateRuleHeight(ruleFrom5m, null)).toBe("height_unverified");
+    expect(matchesRuleHeight(ruleFrom5m, null)).toBe(false);
+    expect(evaluateRuleHeight(unrestrictedRule, null)).toBe("applicable");
+    expect(matchesRuleHeight(unrestrictedRule, null)).toBe(true);
+
+    // Room fully divided into 3 m and 4 m zones: >= 5 m rule matches NO zone; unrestricted stays applicable
+    const twoKnownZones = resolveRulesForZonedRoom(
+      heightTestRules,
+      "office",
+      [
+        { id: "z-3m", name: "Зона 3 м", height: 3 },
+        { id: "z-4m", name: "Зона 4 м", height: 4 },
+      ],
+      DEFAULT_ROOM_TYPES,
+    );
+    expect(twoKnownZones.status).toBe("resolved");
+    if (twoKnownZones.status === "resolved") {
+      expect(twoKnownZones.applicableRules.map((r) => r.id)).toEqual(["r-unrestricted"]);
+      expect(twoKnownZones.heightUnverifiedRules).toEqual([]);
+    }
+
+    // Room with 3 m, 4 m, AND a zone without height (null):
+    // >= 5 m rule is NEVER applicable, only marked height_unverified for the null-height zone;
+    // unrestricted rule stays applicable everywhere.
+    const mixedZones = resolveRulesForZonedRoom(
+      heightTestRules,
+      "office",
+      [
+        { id: "z-3m", name: "Зона 3 м", height: 3 },
+        { id: "z-4m", name: "Зона 4 м", height: 4 },
+        { id: "z-null", name: "Зона без висоти", height: null },
+      ],
+      DEFAULT_ROOM_TYPES,
+    );
+    expect(mixedZones.status).toBe("resolved");
+    if (mixedZones.status === "resolved") {
+      expect(mixedZones.applicableRules.map((r) => r.id)).toEqual(["r-unrestricted"]);
+      expect(mixedZones.heightUnverifiedRules.map((r) => r.id)).toEqual(["r-from-5m"]);
+      expect(mixedZones.zones[0].resolution.applicableRules.map((r) => r.id)).toEqual(["r-unrestricted"]);
+      expect(mixedZones.zones[0].resolution.heightUnverifiedRules).toEqual([]);
+      expect(mixedZones.zones[1].resolution.applicableRules.map((r) => r.id)).toEqual(["r-unrestricted"]);
+      expect(mixedZones.zones[1].resolution.heightUnverifiedRules).toEqual([]);
+      expect(mixedZones.zones[2].resolution.applicableRules.map((r) => r.id)).toEqual(["r-unrestricted"]);
+      expect(mixedZones.zones[2].resolution.heightUnverifiedRules.map((r) => r.id)).toEqual(["r-from-5m"]);
+    }
+  });
 });
 
 describe("RoomsTable & RoomEditForm room-type rule visibility and mandatory type validation", () => {
@@ -307,6 +390,119 @@ describe("RoomsTable & RoomEditForm room-type rule visibility and mandatory type
     expect(
       within(preview).getByText("Крок сітки теплових сповіщувачів у кухнях (до 3,5 м)"),
     ).toBeInTheDocument();
+  });
+
+  it("evaluates zoned room rules per zone in RoomsTable: excludes >=5m rule on 3m/4m zones, keeps unrestricted rule, and marks unknown-height zone as 'висоту не перевірено'", () => {
+    const ruleFrom5m: Rule = {
+      id: "r-from-5m",
+      rule: "Правило для висоти від 5 м",
+      value: "7 м",
+      room_type: null,
+      room_height_min: 5,
+      room_height_max: null,
+      document: "ДБН В.2.5-56:2014",
+      clause: "Додаток Б",
+      link: null,
+      status: "verified",
+      checked_at: "2026-12-04T10:00:00Z",
+    };
+    const unrestrictedRule: Rule = {
+      id: "r-unrestricted",
+      rule: "Правило без обмежень висоти",
+      value: "65 дБА",
+      room_type: null,
+      room_height_min: null,
+      room_height_max: null,
+      document: "ДСТУ EN 54-14:2021",
+      clause: "6.7.2",
+      link: null,
+      status: "verified",
+      checked_at: "2026-12-04T10:00:00Z",
+    };
+    const testRules = [ruleFrom5m, unrestrictedRule];
+
+    // 1. Room fully divided into 3 m and 4 m zones: >= 5 m rule must NOT appear as applicable anywhere
+    const knownZonesRoom: RoomWithZones = {
+      id: "room-3-4",
+      number: "301",
+      name: "Зала 3–4 м",
+      roomType: "hall",
+      height: null,
+      area: 60,
+      source: "auto",
+      isConfirmed: true,
+      zones: [
+        { id: "z-3", name: "Низька 3 м", height: 3, area: 30 },
+        { id: "z-4", name: "Середня 4 м", height: 4, area: 30 },
+      ],
+    };
+
+    const { rerender } = renderWithClient(
+      <RoomsTable rooms={[knownZonesRoom]} roomTypes={DEFAULT_ROOM_TYPES} rules={testRules} />,
+    );
+
+    expect(screen.queryByText("Правило для висоти від 5 м")).not.toBeInTheDocument();
+    expect(screen.queryByText(HEIGHT_UNVERIFIED_TEXT)).not.toBeInTheDocument();
+
+    const parentRow = screen.getByText("301 · Зала 3–4 м").closest("tr")!;
+    expect(within(parentRow).getByText("Правило без обмежень висоти")).toBeInTheDocument();
+
+    const zone3Row = screen.getByLabelText("Зона Низька 3 м приміщення Зала 3–4 м");
+    expect(within(zone3Row).getByText("Правило без обмежень висоти")).toBeInTheDocument();
+    expect(within(zone3Row).queryByText("Правило для висоти від 5 м")).not.toBeInTheDocument();
+
+    const zone4Row = screen.getByLabelText("Зона Середня 4 м приміщення Зала 3–4 м");
+    expect(within(zone4Row).getByText("Правило без обмежень висоти")).toBeInTheDocument();
+    expect(within(zone4Row).queryByText("Правило для висоти від 5 м")).not.toBeInTheDocument();
+
+    // 2. Add a zone without height (null): >= 5 m rule is marked 'висоту не перевірено' (NOT applicable),
+    // while unrestricted rule stays applicable in all zones and the parent row.
+    const mixedZonesRoom: RoomWithZones = {
+      ...knownZonesRoom,
+      zones: [
+        { id: "z-3", name: "Низька 3 м", height: 3, area: 20 },
+        { id: "z-4", name: "Середня 4 м", height: 4, area: 20 },
+        { id: "z-missing", name: "Без висоти", height: null, area: 20 },
+      ],
+    };
+
+    const freshClient = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
+    rerender(
+      <QueryClientProvider client={freshClient}>
+        <RoomsTable rooms={[mixedZonesRoom]} roomTypes={DEFAULT_ROOM_TYPES} rules={testRules} />
+      </QueryClientProvider>,
+    );
+
+    // 3 m and 4 m zones still do NOT show >= 5 m rule at all
+    const updatedZone3 = screen.getByLabelText("Зона Низька 3 м приміщення Зала 3–4 м");
+    expect(within(updatedZone3).queryByText("Правило для висоти від 5 м")).not.toBeInTheDocument();
+    expect(within(updatedZone3).getByText("Правило без обмежень висоти")).toBeInTheDocument();
+
+    const updatedZone4 = screen.getByLabelText("Зона Середня 4 м приміщення Зала 3–4 м");
+    expect(within(updatedZone4).queryByText("Правило для висоти від 5 м")).not.toBeInTheDocument();
+    expect(within(updatedZone4).getByText("Правило без обмежень висоти")).toBeInTheDocument();
+
+    // Zone without height: unrestricted rule is applicable, >= 5 m rule is explicitly marked 'висоту не перевірено'
+    const missingHeightZone = screen.getByLabelText("Зона Без висоти приміщення Зала 3–4 м");
+    const zoneApplicable = missingHeightZone.querySelector('[data-slot="zone-applicable-rules"]') as HTMLElement;
+    const zoneUnverified = missingHeightZone.querySelector('[data-slot="zone-height-unverified-rules"]') as HTMLElement;
+    expect(zoneApplicable).toBeInTheDocument();
+    expect(within(zoneApplicable).getByText("Правило без обмежень висоти")).toBeInTheDocument();
+    expect(within(zoneApplicable).queryByText("Правило для висоти від 5 м")).not.toBeInTheDocument();
+    expect(zoneUnverified).toBeInTheDocument();
+    expect(within(zoneUnverified).getByText(HEIGHT_UNVERIFIED_TEXT)).toBeInTheDocument();
+    expect(within(zoneUnverified).getByText("Правило для висоти від 5 м")).toBeInTheDocument();
+
+    // Parent row never reports >= 5 m rule inside room-applicable-rules
+    const updatedParent = screen.getByText("301 · Зала 3–4 м").closest("tr")!;
+    const roomApplicable = updatedParent.querySelector('[data-slot="room-applicable-rules"]') as HTMLElement;
+    const roomUnverified = updatedParent.querySelector('[data-slot="room-height-unverified-rules"]') as HTMLElement;
+    expect(within(roomApplicable).getByText("Правило без обмежень висоти")).toBeInTheDocument();
+    expect(within(roomApplicable).queryByText("Правило для висоти від 5 м")).not.toBeInTheDocument();
+    expect(within(roomUnverified).getByText(HEIGHT_UNVERIFIED_TEXT)).toBeInTheDocument();
+    expect(within(roomUnverified).getByText("Правило для висоти від 5 м")).toBeInTheDocument();
   });
 });
 
