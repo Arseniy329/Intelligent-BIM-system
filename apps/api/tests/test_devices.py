@@ -589,6 +589,23 @@ class TestDeviceEditsResultDxf(unittest.TestCase):
             },
         )
 
+    def test_facp_dxf_tracks_committed_coordinates_through_deletion(self) -> None:
+        create = self.client.post(
+            f"/api/v1/drawings/{self.drawing_id}/devices",
+            json={"type": "facp", "position": {"x": 450, "y": 750}, "roomId": None},
+        )
+        self.assertEqual(create.status_code, 201, create.text)
+        url = f"/api/v1/devices/{create.json()['id']}"
+        smoke = {(1000.0, 1000.0): "FIRE_DET_SMOKE"}
+        self.assertEqual(self.last_result_blocks(), {**smoke, (450, 750): "FIRE_FACP"})
+        move = self.client.patch(url, json={"position": {"x": 1250.5, "y": 900.25}})
+        self.assertEqual(move.status_code, 200, move.text)
+        self.assertEqual(
+            self.last_result_blocks(), {**smoke, (1250.5, 900.25): "FIRE_FACP"}
+        )
+        self.assertEqual(self.client.delete(url).status_code, 204)
+        self.assertEqual(self.last_result_blocks(), smoke)
+
     def test_facp_r12_dxf_export_uses_dedicated_layer_and_polyline_block(self) -> None:
         """BIM-239: R12 DXF export writes FIRE_FACP on SYS_FIRE_FACP with POLYLINE."""
         import io

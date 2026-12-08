@@ -14,6 +14,7 @@ export type RuleStatus =
 export interface Rule {
   id: string;
   rule: string;
+  ruleId?: string;
   value: string;
   room_type?: string | null;
   room_height_min?: number | null;
@@ -50,17 +51,25 @@ async function getErrorDetail(response: Response): Promise<string> {
 
 function toRule(raw: unknown): Rule {
   const record = (raw ?? {}) as Record<string, unknown>;
+  const code = record.ruleId ?? record.rule_id;
+  let scope: string | null | undefined;
+  if (Array.isArray(record.roomTypes) && record.roomTypes.every(type => typeof type === "string")) {
+    scope = record.roomTypes.length ? record.roomTypes.join(", ") : null;
+  } else if (record.room_type === null || typeof record.room_type === "string") {
+    scope = record.room_type;
+  }
   return {
     id: String(record.id ?? ""),
-    rule: String(record.rule ?? ""),
+    ruleId: typeof code === "string" ? code.trim() || undefined : undefined,
+    rule: String(record.rule ?? record.name ?? ""),
     value: String(record.value ?? ""),
-    room_type: (record.room_type ?? null) as string | null,
+    room_type: scope,
     room_height_min: (record.room_height_min ?? null) as number | null,
     room_height_max: (record.room_height_max ?? null) as number | null,
     document: String(record.document ?? ""),
     clause: String(record.clause ?? ""),
-    link: (record.link ?? null) as string | null,
-    status: String(record.status ?? "") as RuleStatus,
+    link: (record.link ?? record.sourceUrl ?? null) as string | null,
+    status: String(record.status ?? record.verificationStatus ?? "") as RuleStatus,
     checked_at: (record.checked_at ?? null) as string | null,
   };
 }
@@ -109,7 +118,7 @@ export async function fetchRules(signal?: AbortSignal): Promise<Rule[]> {
     return items.map(toRule);
   }
 
-  return [];
+  throw new Error("Некоректна відповідь каталогу правил.");
 }
 
 /**

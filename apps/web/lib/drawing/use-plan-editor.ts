@@ -37,22 +37,29 @@ export function usePlanEditor({ drawingId, rooms, refresh, selectRoom, api = edi
   const run = async (action: () => Promise<unknown>) => {
     if (lock.current) return;
     lock.current = true; setBusy(true); setError(null); setNotice(null);
+    let applied = false;
     try {
       await action();
+      applied = true;
       setDraft(null); setDeletion(null); setUncertain(false);
-      setNotice("Зміни збережено.");
     } catch (cause) {
       // A failed response can follow a committed write (including a DXF 502).
       // Require reconciliation before allowing another non-idempotent request.
       setUncertain(!(cause instanceof ApiHttpError && [400, 401, 403, 404, 422].includes(cause.statusCode)));
       setError(cause instanceof Error ? `Не вдалося завершити операцію. ${cause.message}. Оновіть дані перед наступною зміною.` : "Не вдалося завершити операцію. Оновіть дані перед наступною зміною.");
     } finally {
-      try { await refresh(); } catch { setError("Не вдалося оновити план. Оновіть дані перед наступною зміною."); setUncertain(true); }
+      try {
+        await refresh();
+        if (applied) setNotice("Зміни збережено.");
+      } catch {
+        setError("Не вдалося оновити план. Оновіть дані перед наступною зміною.");
+        setUncertain(true);
+      }
       lock.current = false; setBusy(false);
     }
   };
   const begin = (next: PlanDraft) => {
-    if (draft || busy || uncertain) return;
+    if (draft || deletion || lock.current || busy || uncertain) return;
     setDraft(next); setError(null); setNotice(null); setDeletion(null);
   };
   const cancel = () => { if (!busy) { setDraft(null); setDeletion(null); setError(null); } };
@@ -98,15 +105,17 @@ export function usePlanEditor({ drawingId, rooms, refresh, selectRoom, api = edi
   };
   return {
     draft, busy, error, notice, uncertain, deletion, selectedDeviceId,
-    blocked: !!draft || busy || uncertain,
+    blocked: !!draft || !!deletion || busy || uncertain,
     selectDevice: (id: string) => { if (!draft && !busy) selectDevice(id); },
     beginRoom: (room?: Room) => begin({ kind: "room", id: room?.id ?? null, name: room?.name ?? "", points: room ? [...room.polygon] : [] }),
-    beginDevice: (device?: Device) => begin({ kind: "device", id: device?.id ?? null, type: device?.type ?? "smoke_detector", position: device?.position ?? null }),
+    beginDevice: (device?: Device | Device["type"]) => typeof device === "object"
+      ? begin({ kind: "device", id: device.id, type: device.type, position: device.position })
+      : begin({ kind: "device", id: null, type: device ?? "smoke_detector", position: null }),
     beginZone: (room: Room, zone?: RoomZone) => begin({ kind: "zone", id: zone?.id ?? null, roomId: room.id, name: zone?.name ?? "", height: zone?.height == null ? "" : String(zone.height), points: zone ? [...zone.polygon] : [] }),
     beginExit: () => begin({ kind: "exit", name: "", position: null }),
     setHeight: (height: string) => { if (!busy && !uncertain) setDraft(d => d?.kind === "zone" ? { ...d, height } : d); },
     setName: (name: string) => { if (!busy && !uncertain) setDraft(d => d && d.kind !== "device" ? { ...d, name } : d); },
-    setType: (type: Device["type"]) => setDraft(d => d?.kind === "device" ? { ...d, type } : d),
+    setType: (type: Device["type"]) => { if (!busy && !uncertain) setDraft(d => d?.kind === "device" ? { ...d, type } : d); },
     moveVertex: (index: number, point: Point) => { if (!busy && !uncertain) setDraft(d => d?.kind === "room" || d?.kind === "zone" ? { ...d, points: d.points.map((p, i) => i === index ? point : p) } : d); },
     setPosition: (position: Point) => { if (!busy && !uncertain) setDraft(d => d?.kind === "device" || d?.kind === "exit" ? { ...d, position } : d); },
     addPoint: (point: Point) => { if (!busy && !uncertain) setDraft(d => (d?.kind === "room" || d?.kind === "zone") && !d.id ? { ...d, points: [...d.points, point] } : d?.kind === "device" || d?.kind === "exit" ? { ...d, position: point } : d); },

@@ -101,7 +101,18 @@
   overflow-wrap: anywhere;
 }
 .roomSummary span { color: var(--viewer-text); font-weight: 600; }
-.roomLabel span { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.roomLabel span {
+  display: block;
+  width: fit-content;
+  max-width: 100%;
+  margin-inline: auto;
+  padding-inline: 3px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  background: var(--viewer-surface);
+  border-radius: 2px;
+}
 .roomLabel span:first-child { font-weight: 600; }
 .viewer .deviceMarker {
   position: absolute;
@@ -220,11 +231,20 @@
 .editVertex { fill: white; stroke: #2563eb; stroke-width: 2; cursor: grab; }
 .editVertex:focus { outline: none; stroke-width: 4; }
 .zoneHeight {
-  fill: var(--viewer-text);
-  stroke: var(--viewer-surface);
-  stroke-width: 3px;
-  paint-order: stroke;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  height: 100%;
+  text-align: center;
+  color: var(--viewer-text);
   font-size: 12px;
+  line-height: 16px;
+  text-shadow: 0 0 2px var(--viewer-surface), 0 0 3px var(--viewer-surface);
+}
+.zoneHeight span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .deviceLegend { border-top: 1px solid var(--viewer-border); padding: 24px 20px; font-size: 12px; color: var(--viewer-text); }
 .deviceLegend ul { display: flex; flex-wrap: wrap; gap: 12px 20px; margin: 0 0 8px; padding: 0; list-style: none; }

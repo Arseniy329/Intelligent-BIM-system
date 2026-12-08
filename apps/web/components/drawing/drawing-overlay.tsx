@@ -1,10 +1,11 @@
 "use client";
 
-import type { Device, Room } from "@bim/contracts";
+import type { Device, Room, RoomType } from "@bim/contracts";
 import { useEffect, useId, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { DrawingViewportController } from "@/lib/drawing/viewer-adapter";
 import { observeOverlayViewport, projectDevice, projectRoom, roomLabelPlacement } from "@/lib/drawing/overlay-geometry";
 import { PLAN_MARKER_LAYOUT } from "@/lib/drawing/marker-layout";
+import { getRoomTypeName } from "@/lib/rooms/room-types-api";
 import tokens from "../../../../tokens.json";
 import { deviceLabel, DeviceSymbol } from "./device-symbol";
 import type { Rule } from "@/lib/api/rules";
@@ -13,6 +14,9 @@ import styles from "./drawing-viewer.module.css";
 import type { RoomZone, PlanExit } from "@/lib/drawing/plan-features-api";
 import { isFinitePoint } from "@/lib/drawing/overlay-geometry";
 
+const EXIT_SIZE = 26;
+const NO_EXITS: PlanExit[] = [];
+const NO_ZONES: RoomZone[] = [];
 const NO_ROOMS: Room[] = [];
 const NO_DEVICES: Device[] = [];
 const areaFormat = new Intl.NumberFormat("uk-UA", { maximumFractionDigits: 2 });
@@ -54,6 +58,7 @@ type Props = {
   onSelectDevice?: (id: string) => void;
   controller: DrawingViewportController;
   rooms?: Room[];
+  roomTypes?: RoomType[];
   devices?: Device[];
   showRooms: boolean;
   showDevices: boolean;
@@ -64,13 +69,13 @@ type Props = {
 
 export function DrawingOverlay({
   controller,
-  rooms = NO_ROOMS,
+  rooms = NO_ROOMS, roomTypes,
   devices = NO_DEVICES,
   showRooms,
   showDevices,
   showRoomLabels = true,
   selectedRoomId, selectedDeviceId, onSelectRoom, onSelectDevice,
-  zones = [], exits = [],
+  zones = NO_ZONES, exits = NO_EXITS,
   rules = [],
 }: Props) {
   const rootRef = useRef<HTMLDivElement>(null);
@@ -86,24 +91,10 @@ export function DrawingOverlay({
   }), [controller]);
 
   // Geometry depends only on data and the camera. Visibility only controls rendering.
-  const projectedRooms = useMemo(() => {
-    return rooms.flatMap((room) => {
-      const points = projectRoom(room, controller);
-      return points
-        ? [
-            {
-              room,
-              points,
-              label:
-                viewport.width && viewport.height
-                  ? roomLabelPlacement(points, viewport)
-                  : undefined,
-            },
-          ]
-        : [];
-    });
-  }, [controller, rooms, viewport]);
-
+  const projectedZones = useMemo(() => zones.filter(zone => zone.polygon.length >= 3 && zone.polygon.every(isFinitePoint)).flatMap(zone => {
+    const points = zone.polygon.map(point => controller.worldToScreen(point));
+    return points.every(isFinitePoint) ? [{ zone, points, label: roomLabelPlacement(points, viewport) }] : [];
+  }), [zones, controller, viewport]);
   const projectedDevices = useMemo(() => {
     return devices.flatMap((device) => {
       const point = projectDevice(device, controller);
@@ -119,6 +110,28 @@ export function DrawingOverlay({
       return isVisible && point ? [{ device, point }] : [];
     });
   }, [controller, devices, viewport]);
+  const projectedExits = useMemo(() => exits.flatMap((exit, index) => {
+    if (!isFinitePoint(exit.position)) return [];
+    const point = controller.worldToScreen(exit.position);
+    const half = EXIT_SIZE / 2;
+    if (!isFinitePoint(point) || point.x + half < 0 || point.y + half < 0 ||
+      point.x - half > viewport.width || point.y - half > viewport.height) return [];
+    return [{ exit, point, index }];
+  }), [controller, exits, viewport]);
+  const projectedRooms = useMemo(() => {
+    const deviceSize: number = PLAN_MARKER_LAYOUT.deviceHitTargetPx;
+    const obstacles = showDevices ? projectedDevices.map(({ point }) => ({
+      ...point, width: deviceSize, height: deviceSize,
+    })) : [];
+    for (const { point } of projectedExits) obstacles.push({ ...point, width: EXIT_SIZE, height: EXIT_SIZE });
+    for (const { label } of projectedZones) if (label) obstacles.push(label);
+    return rooms.flatMap(room => {
+      const points = projectRoom(room, controller);
+      if (!points) return [];
+      const label = roomLabelPlacement(points, viewport, 56, obstacles);
+      return [{ room, points, label }];
+    });
+  }, [controller, rooms, viewport, projectedZones, projectedDevices, projectedExits, showDevices]);
   const projected = {
     rooms: showRooms ? projectedRooms : [],
     devices: showDevices ? projectedDevices : [],
@@ -155,38 +168,39 @@ export function DrawingOverlay({
               points={points.map(({ x, y }) => `${x},${y}`).join(" ")}
               vectorEffect="non-scaling-stroke"
             >
-              <title>{room.name?.trim() || "Приміщення без назви"}</title>
+              <title>{`${room.name?.trim() || "Приміщення без назви"} · ${getRoomTypeName(room.type, roomTypes) ?? "Недостатньо даних"}`}</title>
             </polygon>
           );
         })}
       </svg>
       <svg className={styles.roomPolygons} aria-label="Зони різної висоти та виходи">
-        {showRooms && zones.filter(zone => zone.polygon.length >= 3 && zone.polygon.every(isFinitePoint)).map((zone, index) => {
-          const points = zone.polygon.map(point => controller.worldToScreen(point));
-          const label = roomLabelPlacement(points, viewport);
+        {showRooms && projectedZones.map(({ zone, points, label }, index) => {
           return <g key={zone.id} data-zone-id={zone.id}>
             <polygon points={points.map(p => `${p.x},${p.y}`).join(" ")} style={{ fill: "none", stroke: "var(--viewer-focus)", strokeDasharray: "6 3", strokeWidth: 2 }} vectorEffect="non-scaling-stroke">
-              <title>{zone.name || `Зона ${index + 1}`} · {zone.height == null ? "Висоту не вказано" : `${zone.height} м`}</title>
+              <title>{`${zone.name || `Зона ${index + 1}`} · ${zone.height == null ? "Висоту не вказано" : `${zone.height} м`}`}</title>
             </polygon>
-            {showRoomLabels && label && <text x={label.x} y={label.y} textAnchor="middle" className={styles.zoneHeight}>
-              <tspan x={label.x} dy="-0.6em">{zone.name || `Зона ${index + 1}`}</tspan>
-              <tspan x={label.x} dy="1.5em" fill={zone.height == null ? "#92400e" : "#475569"}>{zone.height == null ? "Висоту не задано" : `${zone.height.toLocaleString("uk-UA", { minimumFractionDigits: 2 })} м`}</tspan>
-            </text>}
+            {showRoomLabels && label && <foreignObject x={label.x - label.width / 2} y={label.y - label.height / 2}
+              width={label.width} height={label.height} overflow="hidden">
+              <div className={styles.zoneHeight}>
+                <span>{zone.name || `Зона ${index + 1}`}</span>
+                <span style={{ color: zone.height == null ? "#92400e" : "#475569" }}>{zone.height == null ? "Висоту не задано" : `${zone.height.toLocaleString("uk-UA", { minimumFractionDigits: 2 })} м`}</span>
+              </div>
+            </foreignObject>}
           </g>;
         })}
-        {exits.filter(exit => isFinitePoint(exit.position)).map((exit, index) => {
-          const point = controller.worldToScreen(exit.position);
+        {projectedExits.map(({ exit, point, index }) => {
           return <g key={exit.id} data-exit-id={exit.id} transform={`translate(${point.x},${point.y})`}>
-            <title>{exit.name || `Вихід ${index + 1}`} · {exit.source === "dxf" ? "Знайдено в DXF" : "Позначено вручну"}</title>
-            <rect x={-13} y={-13} width={26} height={26} rx={4} style={{ fill: tokens.color.semantic.success }} />
+            <title>{`${exit.name || `Вихід ${index + 1}`} · ${exit.source === "dxf" ? "Знайдено в DXF" : "Позначено вручну"}`}</title>
+            <rect x={-EXIT_SIZE / 2} y={-EXIT_SIZE / 2} width={EXIT_SIZE} height={EXIT_SIZE} rx={4} style={{ fill: tokens.color.semantic.success }} />
             <text textAnchor="middle" dy=".35em" fill="white" fontSize={20}>↗</text>
           </g>;
         })}
       </svg>
-      {showRoomLabels && projected.rooms.map(({ room, label }) => label && !zones.some(zone => zone.roomId === room.id) && (
+      {showRoomLabels && projected.rooms.map(({ room, label }) => label && (
         <div key={room.id} data-room-label={room.id} className={styles.roomLabel}
           style={{ left: label.x, top: label.y, width: label.width, height: label.height }}>
           <span>{room.name?.trim() || "Приміщення без назви"}</span>
+          <span>{getRoomTypeName(room.type, roomTypes) ?? "Недостатньо даних"}</span>
           <span>{Number.isFinite(room.area) && room.area >= 0 ? `${areaFormat.format(room.area)} м²` : "Площу не визначено"}</span>
         </div>
       ))}

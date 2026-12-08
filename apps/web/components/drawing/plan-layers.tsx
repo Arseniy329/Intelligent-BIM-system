@@ -30,6 +30,6 @@ export function PlanLayersPanel({ rooms, devices, value, onChange }: {
           hiddenDeviceTypes: event.target.checked ? value.hiddenDeviceTypes.filter(item => item !== type) : [...value.hiddenDeviceTypes, type],
         })} /></label>)}
     </div>
-    <details><summary>Підписи на плані</summary><label><span>Назви та площі</span><input type="checkbox" checked={value.labels} onChange={event => onChange({ ...value, labels: event.target.checked })} /></label></details>
+    <details><summary>Підписи на плані</summary><label><span>Назви, типи та площі</span><input type="checkbox" checked={value.labels} onChange={event => onChange({ ...value, labels: event.target.checked })} /></label></details>
   </section>;
 }

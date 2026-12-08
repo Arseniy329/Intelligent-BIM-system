@@ -13,7 +13,7 @@ import { useDrawingDetail } from "@/lib/drawing/use-drawing-detail";
 import { RoomsTable, RoomEditForm } from "@/components/rooms";
 import { mapContractRoomToRoom, getRoomBlockingReasons, type Room } from "@/types/rooms";
 import { useUpdateRoomMutation } from "@/lib/rooms/rooms-api";
-import { useRoomTypes } from "@/lib/rooms/room-types-api";
+import { getRoomTypeName, useRoomTypes } from "@/lib/rooms/room-types-api";
 import { usePlanEditor } from "@/lib/drawing/use-plan-editor";
 import { PlanEditorPanel, PlanWorkPanel } from "./plan-editor-panel";
 import { INITIAL_PLAN_LAYERS, PlanLayersPanel } from "./plan-layers";
@@ -96,6 +96,7 @@ function DrawingDetailContent({
   const [editingRoom, setEditingRoom] = useState<Room | null>(null);
   const [isEditingRoomDirty, setIsEditingRoomDirty] = useState(false);
   const loadedResult = state.detail.data && isDrawingResult(state.detail.data) ? state.detail.data : null;
+  const roomTypes = useRoomTypes(undefined, !demo && !!loadedResult?.rooms.length);
   const queryClient = useQueryClient();
   const featureOptions = (revision: number) => ({
     queryKey: ["drawing-features", id, revision],
@@ -272,8 +273,23 @@ function DrawingDetailContent({
     if (reprocessing) setConfirmReprocess(true);
     else state.start();
   };
-  const mappedRooms =
-    result?.rooms?.map((r, i) => mapContractRoomToRoom(r, i)) ?? [];
+  // Some API versions mark a room verified merely because it contains a device.
+  const occupiedRooms = new Set<string>();
+  const verifiedRooms = new Set<string>();
+  const verifiedRuleIds = new Set((rules.isError ? [] : rules.data ?? [])
+    .filter(rule => rule.status === "verified").map(rule => rule.id));
+  for (const device of result?.devices ?? []) {
+    if (!device.roomId) continue;
+    occupiedRooms.add(device.roomId);
+    if (device.ruleId && verifiedRuleIds.has(device.ruleId)) verifiedRooms.add(device.roomId);
+  }
+  const mappedRooms = result?.rooms.map((room, index) => {
+    const row = mapContractRoomToRoom(room, index);
+    if (row.ruleStatus === "verified" && occupiedRooms.has(room.id) && !verifiedRooms.has(room.id)) {
+      return { ...row, ruleStatus: "needs_review" as const, rule_status: "needs_review" as const };
+    }
+    return row;
+  }) ?? [];
   const roomBlockingReasons = getRoomBlockingReasons(mappedRooms, false, new Set(features.data?.zones.map(zone => zone.roomId)));
   const editBlockingReasons: string[] = [];
   if (editor.blocked) editBlockingReasons.push("Збережіть або скасуйте зміни плану перед розміщенням");
@@ -585,8 +601,8 @@ function DrawingDetailContent({
                 setMarkerActivation({ id: finding.id, severity: finding.severity });
                 selectFinding(finding);
               }}
-              layers={layers} mode={mode} onModeChange={setMode}
-              workPanel={result && !demo && activeTab === "plan" ? <PlanWorkPanel mode={mode} editor={editor} rooms={result.rooms} devices={result.devices} selectedRoomId={selectedRoomId}
+              roomTypes={roomTypes.data} layers={layers} mode={mode} onModeChange={setMode}
+              workPanel={result && !demo && activeTab === "plan" ? <PlanWorkPanel viewerReady={!!controller} hiddenDeviceTypes={layers.hiddenDeviceTypes} mode={mode} editor={editor} rooms={result.rooms} devices={result.devices} selectedRoomId={selectedRoomId}
                 selectRoom={setSelectedRoomId} devicesEditable={metadata.status === "processed"} disabled={state.busy || updateRoomMutation.isPending || state.detail.isFetching}
                 onPlace={api.placeDrawing ? state.startPlacement : undefined} placementDisabled={!result.rooms.length || hasPlacementBlocking} onExit={() => setMode("rooms")} /> : undefined}
               zones={features.data?.zones} exits={features.data?.exits}
@@ -598,7 +614,7 @@ function DrawingDetailContent({
                 selectedId={effectiveFindingId} markerActivation={markerActivation} onSelect={selectFinding} loading={findingsSuspended || findingsApplicable && (findings.isPending || findings.isFetching)}
                 error={findings.error} checked={metadata.status === "processed" && !!result?.rooms.length} retry={() => void findings.refetch()}
                 blocked={editor.blocked} rules={rules.isError || rules.isFetching ? undefined : rules.data} rulesLoading={rules.isFetching} rulesError={rules.isError} retryRules={() => void rules.refetch()} /> : <>
-              {result && !demo ? <PlanEditorPanel rules={rules.isError ? undefined : rules.data} mode={mode} onTable={() => navigateTab("rooms")} editor={editor} rooms={result.rooms} devices={result.devices} selectedRoomId={selectedRoomId}
+              {result && !demo ? <PlanEditorPanel roomTypes={roomTypes.data} rulesLoading={rules.isFetching} rulesError={rules.isError} rules={rules.isError ? undefined : rules.data} mode={mode} onTable={() => navigateTab("rooms")} editor={editor} rooms={result.rooms} devices={result.devices} selectedRoomId={selectedRoomId}
                 selectRoom={setSelectedRoomId} devicesEditable={metadata.status === "processed"} disabled={state.busy || updateRoomMutation.isPending || state.detail.isFetching} />
                 : <section className={workspaceStyles.detailsCard}><h3>Деталі приміщення</h3><div>
                   {selectedRoomId ? <><strong>{result?.rooms.find(room => room.id === selectedRoomId)?.name}</strong><p>{result?.rooms.find(room => room.id === selectedRoomId)?.area} м²</p></>
@@ -619,7 +635,7 @@ function DrawingDetailContent({
             <p>Приміщень: {result.rooms.length} · Сповіщувачів: {result.devices.length}</p>
             {result.rooms.length ? <ul className="divide-y divide-[var(--bim-color-border-default)]">
               {result.rooms.map((room, index) => <li key={room.id} className="flex flex-wrap justify-between gap-2 py-3">
-                <span className="min-w-0 break-words">{room.name ?? `Приміщення ${index + 1}`}</span>
+                <span className="min-w-0 break-words">{room.name?.trim() || `Приміщення ${index + 1}`} · {getRoomTypeName(room.type, roomTypes.data) ?? "Недостатньо даних"}</span>
                 <span>{room.area.toLocaleString("uk-UA", { maximumFractionDigits: 2 })} м²</span>
               </li>)}
             </ul> : <p>{isProcessingError ? "Не вдалося отримати приміщення." : "Приміщень не знайдено."}</p>}

@@ -12,8 +12,7 @@ const { state, viewer } = vi.hoisted(() => ({ state: { value: {} as Record<strin
 vi.mock("@/lib/drawing/use-drawing-detail", () => ({ useDrawingDetail: () => state.value }));
 vi.mock("@/components/drawing/drawing-viewer", () => ({ DrawingViewer: (props: DrawingViewerProps) => { viewer(props); return <div>DXF viewer</div>; } }));
 const result = { ...DEMO_RESULT, sourceDownloadUrl: "https://storage.example/source", sourceDownloadUrlExpiresAt: "2099-01-01T00:00:00Z", downloadUrl: "https://storage.example/file", downloadUrlExpiresAt: "2099-01-01T00:00:00Z" };
-function render(children: ReactNode) {
-  const client = new QueryClient();
+function render(children: ReactNode, client = new QueryClient()) {
   try { return renderToStaticMarkup(<QueryClientProvider client={client}>{children}</QueryClientProvider>); }
   finally { client.clear(); }
 }
@@ -40,6 +39,24 @@ it("renders empty results without confusing them with pending processing", () =>
   expect(html).toContain("Приміщень не знайдено");
   expect(html).toContain("Сповіщувачів не знайдено");
 });
+it.each([["office", "needs_review"], [null, "insufficient_data"]])("does not verify an unlinked panel's room with type %s", (type, expected) => {
+  const room = { ...result.rooms[0], type, height: 3, rule_status: "verified" };
+  const device = { ...result.devices[0], roomId: room.id, type: "facp", ruleId: null };
+  state.value.detail = { data: { ...result, rooms: [room], devices: [device] } };
+  const html = render(<DrawingDetail id={result.drawing.id} initialTab="rooms" />);
+  expect(html).toContain(`data-rule-status="${expected}"`);
+  expect(html).not.toContain('data-rule-status="verified"');
+});
+
+it.each([["panel-rule", "verified"], ["different-id", "needs_review"]])("requires a matching verified catalog entry for a device-backed room (%s)", (id, expected) => {
+  const room = { ...result.rooms[0], height: 3, type: "office", rule_status: "verified" };
+  const device = { ...result.devices[0], roomId: room.id, ruleId: "panel-rule" };
+  state.value.detail = { data: { ...result, rooms: [room], devices: [device] }, dataUpdatedAt: 1 };
+  const client = new QueryClient();
+  client.setQueryData(["drawing-rules", result.drawing.id, 1], [{ id, status: "verified" }]);
+  expect(render(<DrawingDetail id={result.drawing.id} initialTab="rooms" />, client)).toContain(`data-rule-status="${expected}"`);
+});
+
 it("shows rooms without devices", () => {
   state.value.detail = { data: { ...result, devices: [] } };
   expect(render(<DrawingDetail id={result.drawing.id} />)).toContain("Приміщень: 3 · Сповіщувачів: 0");

@@ -1,7 +1,7 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import type { Device, Room } from "@bim/contracts";
+import type { Device, Room, RoomType } from "@bim/contracts";
 import { useState, type CSSProperties, type ReactNode } from "react";
 import type { DrawingViewportController } from "@/lib/drawing/viewer-adapter";
 import tokens from "../../../../tokens.json";
@@ -25,6 +25,7 @@ export type DrawingViewerProps = {
   url: string;
   fileName?: string;
   rooms?: Room[];
+  roomTypes?: RoomType[];
   devices?: Device[];
   selectedRoomId?: string | null;
   /** Disable initially for plans with their own room annotations; the toolbar can restore them. */
