@@ -8,6 +8,8 @@ export const UNIVERSAL_ROOM_TYPE_LABEL = "Усі типи приміщень";
 export const UNIVERSAL_ROOM_TYPE_GROUP_LABEL = "Усі типи приміщень (загальні)";
 export const INSUFFICIENT_DATA_TEXT = "недостатньо даних";
 export const HEIGHT_UNVERIFIED_TEXT = "висоту не перевірено";
+export const PRELIMINARY_ZONE_SELECTION_TEXT = "Попередній відбір за типом і висотою зони";
+export const ZONE_SKIPPED_TEXT = "зону пропущено при розміщенні";
 
 export function isRoomTypeAssigned(roomType: string | null | undefined): roomType is string {
   if (typeof roomType !== "string") return false;
@@ -211,58 +213,99 @@ export interface ZoneHeightInput {
   id: string;
   name?: string | null;
   height?: number | null;
+  /** Optional backend skip flag (e.g., zone outside edited room contour). */
+  skipped?: boolean;
+  /** Optional backend skip reason from `build_placement_targets`. */
+  skipReason?: string | null;
 }
 
 export interface ZoneRulesEntry {
   zoneId: string;
   zoneName: string;
   height: number | null;
+  skipped: boolean;
+  skipReason: string | null;
   resolution: RoomRulesResolution;
+}
+
+export interface ZonedRoomResolutionOptions {
+  /**
+   * True only when backend placement/geometry verification results are present for
+   * these zones. When false/omitted, the result is explicitly flagged `isPreliminary`
+   * so the UI labels it as a preliminary selection by type and zone height rather
+   * than a verified placement summary.
+   */
+  geometryVerifiedByBackend?: boolean;
+  /**
+   * Zone IDs skipped by backend `build_placement_targets` (e.g. out-of-contour zones),
+   * optionally mapped to their backend skip reason.
+   */
+  skippedZoneReasons?: ReadonlyMap<string, string> | ReadonlySet<string>;
+  /**
+   * Backend-reported uncovered remainder reason (`scope === "remainder"`).
+   * Uncovered areas are separate skipped targets without confirmed height and never
+   * make a height-restricted rule applicable.
+   */
+  uncoveredRemainderReason?: string | null;
 }
 
 export type ZonedRoomRulesResolution =
   | {
       status: "insufficient_data";
       reason: string;
+      isPreliminary: boolean;
       zones: [];
       specificRules: [];
       generalRules: [];
       applicableRules: [];
       heightUnverifiedRules: [];
+      skippedZones: [];
+      uncoveredRemainderReason: null;
     }
   | {
       status: "resolved";
       roomTypeCode: string;
+      isPreliminary: boolean;
       zones: ZoneRulesEntry[];
       specificRules: Rule[];
       generalRules: Rule[];
       applicableRules: Rule[];
       heightUnverifiedRules: Rule[];
+      skippedZones: ZoneRulesEntry[];
+      uncoveredRemainderReason: string | null;
     };
 
 /**
- * Evaluates rules per zone for a zoned room (matching backend `build_placement_targets` +
- * `select_rule_for_room`):
- * - Each zone is evaluated independently against its own height (parent room height is ignored).
- * - A height-restricted rule is applicable only if at least one zone with known height satisfies it.
- * - A height-restricted rule that matches no known-height zone is placed in `heightUnverifiedRules`
- *   only when at least one zone has unknown height; otherwise it is excluded completely.
+ * Evaluates rules per zone for a zoned room (aligned with backend `build_placement_targets` +
+ * `select_rule_for_room`, without duplicating polygon/tolerance geometry logic in frontend):
+ * - Zones skipped by backend placement (e.g. outside an edited room contour) are excluded
+ *   from making any rule applicable to the room.
+ * - Uncovered room remainders (`uncoveredRemainderReason`) are surfaced separately and
+ *   never treated as a zone with confirmed height.
+ * - When `geometryVerifiedByBackend` is false/absent, `isPreliminary` is true so the UI
+ *   explicitly captions the list as «Попередній відбір за типом і висотою зони».
  */
 export function resolveRulesForZonedRoom(
   rules: readonly Rule[],
   roomType: string | null | undefined,
   zones: readonly ZoneHeightInput[],
   catalog?: RoomType[],
+  options?: ZonedRoomResolutionOptions,
 ): ZonedRoomRulesResolution {
+  const isPreliminary = !options?.geometryVerifiedByBackend;
+
   if (!isRoomTypeAssigned(roomType)) {
     return {
       status: "insufficient_data",
       reason: "Не обрано тип приміщення",
+      isPreliminary,
       zones: [],
       specificRules: [],
       generalRules: [],
       applicableRules: [],
       heightUnverifiedRules: [],
+      skippedZones: [],
+      uncoveredRemainderReason: null,
     };
   }
 
@@ -270,9 +313,37 @@ export function resolveRulesForZonedRoom(
   const specificById = new Map<string, Rule>();
   const generalById = new Map<string, Rule>();
   const unverifiedById = new Map<string, Rule>();
+  const skippedReasons = options?.skippedZoneReasons;
 
   const zoneEntries: ZoneRulesEntry[] = zones.map((zone, index) => {
     const zoneHeight = isValidRoomHeight(zone.height) ? zone.height : null;
+    const fromOption =
+      skippedReasons instanceof Map
+        ? skippedReasons.get(zone.id)
+        : skippedReasons?.has(zone.id)
+          ? ZONE_SKIPPED_TEXT
+          : undefined;
+    const skipReason = zone.skipReason?.trim() || fromOption?.trim() || (zone.skipped ? ZONE_SKIPPED_TEXT : null);
+    const skipped = Boolean(skipReason);
+
+    if (skipped) {
+      return {
+        zoneId: zone.id,
+        zoneName: zone.name?.trim() || `Зона ${index + 1}`,
+        height: zoneHeight,
+        skipped: true,
+        skipReason,
+        resolution: {
+          status: "resolved",
+          roomTypeCode,
+          specificRules: [],
+          generalRules: [],
+          applicableRules: [],
+          heightUnverifiedRules: [],
+        },
+      };
+    }
+
     const resolution = resolveRulesForRoom(rules, roomType, zoneHeight, catalog);
     if (resolution.status === "resolved") {
       for (const rule of resolution.specificRules) {
@@ -289,6 +360,8 @@ export function resolveRulesForZonedRoom(
       zoneId: zone.id,
       zoneName: zone.name?.trim() || `Зона ${index + 1}`,
       height: zoneHeight,
+      skipped: false,
+      skipReason: null,
       resolution,
     };
   });
@@ -299,15 +372,20 @@ export function resolveRulesForZonedRoom(
   const heightUnverifiedRules = [...unverifiedById.values()].filter(
     (rule) => !applicableIds.has(rule.id),
   );
+  const skippedZones = zoneEntries.filter((entry) => entry.skipped);
+  const uncoveredRemainderReason = options?.uncoveredRemainderReason?.trim() || null;
 
   return {
     status: "resolved",
     roomTypeCode,
+    isPreliminary,
     zones: zoneEntries,
     specificRules,
     generalRules,
     applicableRules: [...specificRules, ...generalRules],
     heightUnverifiedRules,
+    skippedZones,
+    uncoveredRemainderReason,
   };
 }
 

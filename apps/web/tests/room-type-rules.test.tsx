@@ -11,6 +11,7 @@ import { DEFAULT_ROOM_TYPES } from "@/lib/rooms/room-types-api";
 import {
   ALL_ROOM_TYPES_FILTER,
   HEIGHT_UNVERIFIED_TEXT,
+  PRELIMINARY_ZONE_SELECTION_TEXT,
   UNIVERSAL_ROOM_TYPE_FILTER,
   evaluateRuleHeight,
   filterRulesByRoomType,
@@ -21,6 +22,7 @@ import {
   resolveRulesForRoom,
   resolveRulesForZonedRoom,
 } from "@/lib/rules/room-type-rules";
+import { parsePlacementReport } from "@/lib/drawing/drawing-api";
 import { RoomsTable } from "@/components/rooms/rooms-table";
 import { RoomEditForm } from "@/components/rooms/room-edit-form";
 import { RulesTable } from "@/components/rules/rules-table";
@@ -274,6 +276,119 @@ describe("room-type-rules resolution, filtering & grouping helpers (BIM-248)", (
       expect(mixedZones.zones[2].resolution.heightUnverifiedRules.map((r) => r.id)).toEqual(["r-from-5m"]);
     }
   });
+
+  it("excludes out-of-contour skipped zones from room applicability and marks unverified zone lists as preliminary (build_placement_targets alignment)", () => {
+    const ruleFrom5m: Rule = {
+      id: "r-from-5m",
+      rule: "Сповіщувачі для висоти від 5 м",
+      value: "7 м",
+      room_type: null,
+      room_height_min: 5,
+      room_height_max: null,
+      document: "ДБН В.2.5-56:2014",
+      clause: "Додаток Б",
+      link: null,
+      status: "verified",
+      checked_at: "2026-12-04T10:00:00Z",
+    };
+    const unrestrictedRule: Rule = {
+      id: "r-unrestricted",
+      rule: "Загальна вимога без обмеження висоти",
+      value: "65 дБА",
+      room_type: null,
+      room_height_min: null,
+      room_height_max: null,
+      document: "ДСТУ EN 54-14:2021",
+      clause: "6.7.2",
+      link: null,
+      status: "verified",
+      checked_at: "2026-12-04T10:00:00Z",
+    };
+    const heightTestRules = [ruleFrom5m, unrestrictedRule];
+
+    // Without backend geometry verification, zoned room resolution is explicitly marked preliminary
+    const unverified = resolveRulesForZonedRoom(
+      heightTestRules,
+      "hall",
+      [
+        { id: "z-3m", name: "Всередині 3 м", height: 3 },
+        { id: "z-6m", name: "Зовні 6 м", height: 6 },
+      ],
+      DEFAULT_ROOM_TYPES,
+    );
+    expect(unverified.status).toBe("resolved");
+    expect(unverified.isPreliminary).toBe(true);
+
+    // Backend placement report after contour edit: 3 m stays inside, 6 m is outside contour (skipped),
+    // and uncovered remainder is a separate skipped target without confirmed height.
+    const outsideReason = "Зона виходить за межі приміщення. Скоригуйте її контур на плані.";
+    const remainderReason = "Не вся площа приміщення покрита зонами висоти";
+    const parsedReport = parsePlacementReport({
+      placement_status: "partial",
+      skipped: [
+        {
+          room_id: "room-edited",
+          zone_id: "z-6m",
+          name: "Зала",
+          zone_name: "Зовні 6 м",
+          scope: "zone",
+          reason: outsideReason,
+        },
+        {
+          room_id: "room-edited",
+          zone_id: null,
+          name: "Зала",
+          zone_name: "Решта приміщення",
+          scope: "remainder",
+          reason: remainderReason,
+        },
+      ],
+    });
+    expect(parsedReport.skippedTargets).toEqual([
+      { roomId: "room-edited", zoneId: "z-6m", scope: "zone", reason: outsideReason },
+      { roomId: "room-edited", zoneId: null, scope: "remainder", reason: remainderReason },
+    ]);
+
+    const skippedZoneReasons = new Map(
+      (parsedReport.skippedTargets ?? [])
+        .filter((t): t is typeof t & { zoneId: string } => Boolean(t.zoneId))
+        .map((t) => [t.zoneId, t.reason]),
+    );
+    const remainderTarget = parsedReport.skippedTargets?.find(
+      (t) => t.roomId === "room-edited" && t.scope === "remainder",
+    );
+
+    const verified = resolveRulesForZonedRoom(
+      heightTestRules,
+      "hall",
+      [
+        { id: "z-3m", name: "Всередині 3 м", height: 3 },
+        { id: "z-6m", name: "Зовні 6 м", height: 6 },
+      ],
+      DEFAULT_ROOM_TYPES,
+      {
+        geometryVerifiedByBackend: true,
+        skippedZoneReasons,
+        uncoveredRemainderReason: remainderTarget?.reason ?? null,
+      },
+    );
+
+    expect(verified.status).toBe("resolved");
+    if (verified.status === "resolved") {
+      expect(verified.isPreliminary).toBe(false);
+      // Skipped 6 m zone MUST NOT make >= 5 m rule applicable to the room
+      expect(verified.applicableRules.map((r) => r.id)).toEqual(["r-unrestricted"]);
+      expect(verified.heightUnverifiedRules).toEqual([]);
+      expect(verified.skippedZones).toHaveLength(1);
+      expect(verified.skippedZones[0]).toMatchObject({
+        zoneId: "z-6m",
+        skipped: true,
+        skipReason: outsideReason,
+      });
+      // Uncovered remainder is surfaced separately, not treated as a zone with confirmed height
+      expect(verified.uncoveredRemainderReason).toBe(remainderReason);
+    }
+  });
 });
 
 describe("RoomsTable & RoomEditForm room-type rule visibility and mandatory type validation", () => {
@@ -503,6 +618,141 @@ describe("RoomsTable & RoomEditForm room-type rule visibility and mandatory type
     expect(within(roomApplicable).queryByText("Правило для висоти від 5 м")).not.toBeInTheDocument();
     expect(within(roomUnverified).getByText(HEIGHT_UNVERIFIED_TEXT)).toBeInTheDocument();
     expect(within(roomUnverified).getByText("Правило для висоти від 5 м")).toBeInTheDocument();
+  });
+
+  it("handles edited room contour (3m inside, 6m outside/skipped, >=5m rule): labels unverified list as preliminary and excludes skipped zone & uncovered remainder from applicability", () => {
+    const ruleFrom5m: Rule = {
+      id: "r-from-5m",
+      rule: "Правило для висоти від 5 м",
+      value: "7 м",
+      room_type: null,
+      room_height_min: 5,
+      room_height_max: null,
+      document: "ДБН В.2.5-56:2014",
+      clause: "Додаток Б",
+      link: null,
+      status: "verified",
+      checked_at: "2026-12-04T10:00:00Z",
+    };
+    const unrestrictedRule: Rule = {
+      id: "r-unrestricted",
+      rule: "Правило без обмежень висоти",
+      value: "65 дБА",
+      room_type: null,
+      room_height_min: null,
+      room_height_max: null,
+      document: "ДСТУ EN 54-14:2021",
+      clause: "6.7.2",
+      link: null,
+      status: "verified",
+      checked_at: "2026-12-04T10:00:00Z",
+    };
+    const testRules = [ruleFrom5m, unrestrictedRule];
+
+    const editedRoom: RoomWithZones = {
+      id: "room-edited",
+      number: "302",
+      name: "Зала після редагування",
+      roomType: "hall",
+      height: null,
+      area: 50,
+      source: "auto",
+      isConfirmed: true,
+      zones: [
+        { id: "z-3m", name: "Всередині 3 м", height: 3, area: 25 },
+        { id: "z-6m", name: "Зовні 6 м", height: 6, area: 25 },
+      ],
+    };
+
+    // 1. Without backend geometry verification result: explicitly labeled as preliminary selection
+    const { rerender } = renderWithClient(
+      <RoomsTable rooms={[editedRoom]} roomTypes={DEFAULT_ROOM_TYPES} rules={testRules} />,
+    );
+    const preliminaryParent = screen.getByText("302 · Зала після редагування").closest("tr")!;
+    expect(
+      within(preliminaryParent).getByText(PRELIMINARY_ZONE_SELECTION_TEXT),
+    ).toBeInTheDocument();
+
+    // 2. With backend placement report where 6 m zone is outside contour and uncovered remainder is skipped:
+    const outsideReason = "Зона виходить за межі приміщення. Скоригуйте її контур на плані.";
+    const remainderReason = "Не вся площа приміщення покрита зонами висоти";
+    const backendReport = parsePlacementReport({
+      placement_status: "partial",
+      skipped: [
+        {
+          room_id: "room-edited",
+          zone_id: "z-6m",
+          name: "Зала після редагування",
+          zone_name: "Зовні 6 м",
+          scope: "zone",
+          reason: outsideReason,
+        },
+        {
+          room_id: "room-edited",
+          zone_id: null,
+          name: "Зала після редагування",
+          zone_name: "Решта приміщення",
+          scope: "remainder",
+          reason: remainderReason,
+        },
+      ],
+    });
+
+    const verifiedClient = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
+    rerender(
+      <QueryClientProvider client={verifiedClient}>
+        <RoomsTable
+          rooms={[editedRoom]}
+          roomTypes={DEFAULT_ROOM_TYPES}
+          rules={testRules}
+          placementReport={backendReport}
+        />
+      </QueryClientProvider>,
+    );
+
+    const verifiedParent = screen.getByText("302 · Зала після редагування").closest("tr")!;
+    // Preliminary notice is cleared once backend geometry verification is available
+    expect(
+      within(verifiedParent).queryByText(PRELIMINARY_ZONE_SELECTION_TEXT),
+    ).not.toBeInTheDocument();
+    // >= 5 m rule MUST NOT be shown as applicable for the room or any zone row
+    expect(screen.queryByText("Правило для висоти від 5 м")).not.toBeInTheDocument();
+    expect(within(verifiedParent).getByText("Правило без обмежень висоти")).toBeInTheDocument();
+    expect(within(verifiedParent).getByText("Пропущено зон при розміщенні: 1")).toBeInTheDocument();
+    expect(
+      within(verifiedParent).getByText(`Решта приміщення (пропущено): ${remainderReason}`),
+    ).toBeInTheDocument();
+
+    // Inside 3 m zone keeps unrestricted rule
+    const insideZoneRow = screen.getByLabelText("Зона Всередині 3 м приміщення Зала після редагування");
+    expect(within(insideZoneRow).getByText("Правило без обмежень висоти")).toBeInTheDocument();
+    expect(within(insideZoneRow).queryByText("Правило для висоти від 5 м")).not.toBeInTheDocument();
+
+    // Outside 6 m zone is explicitly marked skipped with backend reason (never renders >= 5 m as applicable)
+    const outsideZoneRow = screen.getByLabelText("Зона Зовні 6 м приміщення Зала після редагування");
+    expect(within(outsideZoneRow).getByText("Зону пропущено")).toBeInTheDocument();
+    expect(within(outsideZoneRow).getByText(outsideReason)).toBeInTheDocument();
+    expect(within(outsideZoneRow).queryByText("Правило для висоти від 5 м")).not.toBeInTheDocument();
+
+    // 3. When unsaved contour/plan changes exist, geometry verification is no longer current -> preliminary label returns
+    const unsavedClient = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
+    rerender(
+      <QueryClientProvider client={unsavedClient}>
+        <RoomsTable
+          rooms={[editedRoom]}
+          roomTypes={DEFAULT_ROOM_TYPES}
+          rules={testRules}
+          placementReport={backendReport}
+          hasUnsavedChanges
+        />
+      </QueryClientProvider>,
+    );
+    const unsavedParent = screen.getByText("302 · Зала після редагування").closest("tr")!;
+    expect(within(unsavedParent).getByText(PRELIMINARY_ZONE_SELECTION_TEXT)).toBeInTheDocument();
   });
 });
 

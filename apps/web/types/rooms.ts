@@ -161,6 +161,9 @@ export interface RoomZone {
   drawingId?: string;
   area?: number;
   polygon?: RoomPoint[];
+  /** Optional backend skip status (e.g. zone outside edited room contour). */
+  skipped?: boolean;
+  skipReason?: string | null;
 }
 
 /**

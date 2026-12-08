@@ -102,7 +102,11 @@ function DrawingDetailContent({
   const [mode, setMode] = useState<"rooms" | "devices">("rooms");
   const [editingRoom, setEditingRoom] = useState<Room | null>(null);
   const [isEditingRoomDirty, setIsEditingRoomDirty] = useState(false);
+  const [geometryEditedAt, setGeometryEditedAt] = useState(0);
   const [rulesRoomTypeFilter, setRulesRoomTypeFilter] = useState<string>(ALL_ROOM_TYPES_FILTER);
+  const geometryEditedSincePlacement =
+    geometryEditedAt > 0 &&
+    geometryEditedAt > (state.place.isSuccess ? state.place.submittedAt : 0);
   const loadedResult = state.detail.data && isDrawingResult(state.detail.data) ? state.detail.data : null;
   const roomTypes = useRoomTypes(undefined, !demo && !!loadedResult?.rooms.length);
   const queryClient = useQueryClient();
@@ -130,6 +134,7 @@ function DrawingDetailContent({
   });
   const editor = usePlanEditor({ drawingId: id, rooms: loadedResult?.rooms ?? [], devices: loadedResult?.devices ?? [], selectRoom: setSelectedRoomId,
     refresh: async () => {
+      setGeometryEditedAt(Date.now());
       const updated = await state.detail.refetch({ cancelRefetch: false });
       if (updated.isError) throw updated.error;
       if (!demo) await queryClient.fetchQuery(featureOptions(updated.dataUpdatedAt));
@@ -715,6 +720,7 @@ function DrawingDetailContent({
               rules={rules.isError ? undefined : rules.data}
               rulesLoading={!demo && (rules.isPending || rules.isFetching)}
               rulesError={rules.isError}
+              placementReport={metadata.status === "processed" && !geometryEditedSincePlacement ? placement : null}
               onViewRulesForType={(roomTypeCode) => {
                 if (editor.blocked) return;
                 setRulesRoomTypeFilter(roomTypeCode);

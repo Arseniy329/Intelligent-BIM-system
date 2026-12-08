@@ -19,10 +19,18 @@ export interface PlacementIssue {
   title: string;
   reason: string;
 }
+export interface SkippedPlacementTarget {
+  roomId: string | null;
+  zoneId: string | null;
+  scope: string | null;
+  reason: string;
+}
 export type PlacementReport = {
   placementStatus?: PlacementStatus;
   deviceCount?: number;
   placementIssues?: PlacementIssue[];
+  /** Structured backend skipped targets from `summarize_outcomes` (e.g. out-of-contour zones, uncovered remainders). */
+  skippedTargets?: SkippedPlacementTarget[];
   /** Warnings of the step that do not fail it, e.g. exits not saved or an unconfirmed evacuation route. */
   warnings?: string[];
 };
@@ -174,12 +182,20 @@ export function parsePlacementReport(value: Record<string, unknown>): PlacementR
   if (typeof value.device_count === "number" && Number.isFinite(value.device_count))
     report.deviceCount = value.device_count;
   if (Array.isArray(value.skipped)) {
+    const skippedTargets: SkippedPlacementTarget[] = [];
     report.placementIssues = value.skipped.flatMap((item): PlacementIssue[] => {
       if (!record(item) || typeof item.reason !== "string" || !item.reason) return [];
       const room = typeof item.name === "string" && item.name ? item.name : "Приміщення";
       const zone = typeof item.zone_name === "string" && item.zone_name ? ` — ${item.zone_name}` : "";
+      const roomId = typeof item.room_id === "string" && item.room_id ? item.room_id : null;
+      const zoneId = typeof item.zone_id === "string" && item.zone_id ? item.zone_id : null;
+      const scope = typeof item.scope === "string" && item.scope ? item.scope : null;
+      if (roomId || zoneId || scope) {
+        skippedTargets.push({ roomId, zoneId, scope, reason: item.reason });
+      }
       return [{ title: `${room}${zone}`, reason: item.reason }];
     });
+    if (skippedTargets.length) report.skippedTargets = skippedTargets;
   }
   const warnings = operationWarnings(value);
   if (warnings.length) report.warnings = warnings;
@@ -241,6 +257,7 @@ export function placementReport(source: ProcessingResponse | DrawingResponse | u
   if (report.placementStatus) result.placementStatus = report.placementStatus;
   if (report.deviceCount !== undefined) result.deviceCount = report.deviceCount;
   if (report.placementIssues) result.placementIssues = report.placementIssues;
+  if (report.skippedTargets?.length) result.skippedTargets = report.skippedTargets;
   if (report.warnings?.length) result.warnings = report.warnings;
   return result;
 }
