@@ -147,6 +147,16 @@ describe("BIM-60 overlay", () => {
     expect(label.y + label.height / 2 < 60 || label.y - label.height / 2 > 65 || label.x + label.width / 2 < 40).toBe(true);
   });
 
+  it("finds the free band between two symbols when all five room anchors are blocked", () => {
+    const polygon = [{ x: 20, y: 20 }, { x: 200, y: 20 }, { x: 200, y: 240 }, { x: 20, y: 240 }];
+    const devices = [68, 170].map(y => ({ x: 110, y, width: 32, height: 32 }));
+    const label = roomLabelPlacement(polygon, { width: 500, height: 500 }, 56, devices);
+    expect(label).not.toBeNull();
+    expect(label!.y).toBeGreaterThanOrEqual(116);
+    expect(label!.y).toBeLessThanOrEqual(122);
+    expect(label!.width).toBeGreaterThanOrEqual(80);
+  });
+
   it("reserves the existing zone name and height when fitting the three-line room label", () => {
     const polygon = [{ x: 0, y: 0 }, { x: 300, y: 0 }, { x: 300, y: 300 }, { x: 0, y: 300 }];
     const viewport = { width: 300, height: 300 };

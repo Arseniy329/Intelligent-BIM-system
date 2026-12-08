@@ -31,16 +31,57 @@ it("shows name, type and area once alongside a height zone and respects both vis
   expect(label()).toHaveTextContent("Приміщення без назви");
   expect(within(label()!).getByText("Недостатньо даних")).toBeVisible();
   expect(label()).toHaveTextContent("20 м²");
-  expect(view.container.querySelector("[data-zone-id] text")).toHaveTextContent("3,50 м");
+  expect(view.container.querySelector("[data-zone-id] foreignObject")).toHaveTextContent("3,50 м");
   view.rerender(<DrawingOverlay {...props} rooms={[{ ...room, type: "office" }]} />);
   expect(label()).toHaveTextContent("Офіс, кабінет");
   view.rerender(<DrawingOverlay {...props} showRoomLabels={false} />);
   expect(label()).toBeNull();
-  expect(view.container.querySelector("[data-zone-id] text")).toBeNull();
+  expect(view.container.querySelector("[data-zone-id] foreignObject")).toBeNull();
   expect(view.container.querySelector("[data-zone-id] polygon")).toBeInTheDocument();
   view.rerender(<DrawingOverlay {...props} showRooms={false} />);
   expect(view.container.querySelector("[data-zone-id]")).toBeNull();
   expect(label()).toBeNull();
+});
+
+const overlayController = {
+  worldToScreen: (point: { x: number; y: number }) => point,
+  screenToWorld: (point: { x: number; y: number }) => point,
+  getViewport: () => ({ center: { x: 250, y: 250 }, width: 500 }),
+  subscribeViewportChange: () => () => {}, fitToDrawing: vi.fn(), zoomBy: vi.fn(),
+};
+const overlayRoom = { ...DEMO_RESULT.rooms[0], polygon: [
+  { x: 20, y: 20 }, { x: 200, y: 20 }, { x: 200, y: 240 }, { x: 20, y: 240 },
+] as typeof DEMO_RESULT.rooms[number]["polygon"] };
+
+it("keeps the room label clear of a visible exit even with devices hidden", async () => {
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(500);
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(500);
+  const exit = { id: "exit", roomId: overlayRoom.id, drawingId: overlayRoom.drawingId,
+    source: "manual" as const, name: "Двері", position: { x: 110, y: 130 } };
+  const view = render(<DrawingOverlay controller={overlayController} rooms={[overlayRoom]} exits={[exit]} showRooms showDevices={false} />);
+  const label = await waitFor(() => {
+    const node = view.container.querySelector<HTMLElement>("[data-room-label]");
+    expect(node).toBeVisible();
+    return node!;
+  });
+  const symbol = view.container.querySelector("[data-exit-id] rect")!;
+  expect(Math.abs(parseFloat(label.style.top) - exit.position.y)).toBeGreaterThanOrEqual(
+    (parseFloat(label.style.height) + Number(symbol.getAttribute("height"))) / 2 + 4);
+});
+
+it("clips a long zone name to its reserved box and keeps the full name and height", async () => {
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(500);
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(500);
+  const zone = { id: "zone", roomId: overlayRoom.id, drawingId: overlayRoom.drawingId, area: 10,
+    name: "Технічне приміщення ".repeat(9).trim(), height: 3.5, polygon: overlayRoom.polygon };
+  const view = render(<DrawingOverlay controller={overlayController} zones={[zone]} rooms={[overlayRoom]} showRooms showDevices={false} />);
+  await waitFor(() => expect(view.container.querySelector("[data-zone-id] foreignObject")).toBeInTheDocument());
+  const clip = view.container.querySelector("[data-zone-id] foreignObject");
+  expect(clip).toHaveAttribute("overflow", "hidden");
+  expect(clip).toHaveAttribute("width", "172");
+  expect(clip).toHaveAttribute("height", "40");
+  expect(clip).toHaveTextContent("3,50 м");
+  expect(view.container.querySelector("[data-zone-id] title")).toHaveTextContent(zone.name);
 });
 
 it("displays the linked record's scope, independently of current room type or textual code", () => {

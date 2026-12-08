@@ -14,6 +14,8 @@ import styles from "./drawing-viewer.module.css";
 import type { RoomZone, PlanExit } from "@/lib/drawing/plan-features-api";
 import { isFinitePoint } from "@/lib/drawing/overlay-geometry";
 
+const EXIT_SIZE = 26;
+const NO_EXITS: PlanExit[] = [];
 const NO_ZONES: RoomZone[] = [];
 const NO_ROOMS: Room[] = [];
 const NO_DEVICES: Device[] = [];
@@ -73,7 +75,7 @@ export function DrawingOverlay({
   showDevices,
   showRoomLabels = true,
   selectedRoomId, selectedDeviceId, onSelectRoom, onSelectDevice,
-  zones = NO_ZONES, exits = [],
+  zones = NO_ZONES, exits = NO_EXITS,
   rules = [],
 }: Props) {
   const rootRef = useRef<HTMLDivElement>(null);
@@ -108,11 +110,20 @@ export function DrawingOverlay({
       return isVisible && point ? [{ device, point }] : [];
     });
   }, [controller, devices, viewport]);
+  const projectedExits = useMemo(() => exits.flatMap((exit, index) => {
+    if (!isFinitePoint(exit.position)) return [];
+    const point = controller.worldToScreen(exit.position);
+    const half = EXIT_SIZE / 2;
+    if (!isFinitePoint(point) || point.x + half < 0 || point.y + half < 0 ||
+      point.x - half > viewport.width || point.y - half > viewport.height) return [];
+    return [{ exit, point, index }];
+  }), [controller, exits, viewport]);
   const projectedRooms = useMemo(() => {
     const deviceSize: number = PLAN_MARKER_LAYOUT.deviceHitTargetPx;
     const obstacles = showDevices ? projectedDevices.map(({ point }) => ({
       ...point, width: deviceSize, height: deviceSize,
     })) : [];
+    for (const { point } of projectedExits) obstacles.push({ ...point, width: EXIT_SIZE, height: EXIT_SIZE });
     for (const { label } of projectedZones) if (label) obstacles.push(label);
     return rooms.flatMap(room => {
       const points = projectRoom(room, controller);
@@ -120,7 +131,7 @@ export function DrawingOverlay({
       const label = roomLabelPlacement(points, viewport, 56, obstacles);
       return [{ room, points, label }];
     });
-  }, [controller, rooms, viewport, projectedZones, projectedDevices, showDevices]);
+  }, [controller, rooms, viewport, projectedZones, projectedDevices, projectedExits, showDevices]);
   const projected = {
     rooms: showRooms ? projectedRooms : [],
     devices: showDevices ? projectedDevices : [],
@@ -157,7 +168,7 @@ export function DrawingOverlay({
               points={points.map(({ x, y }) => `${x},${y}`).join(" ")}
               vectorEffect="non-scaling-stroke"
             >
-              <title>{room.name?.trim() || "Приміщення без назви"} · {getRoomTypeName(room.type, roomTypes) ?? "Недостатньо даних"}</title>
+              <title>{`${room.name?.trim() || "Приміщення без назви"} · ${getRoomTypeName(room.type, roomTypes) ?? "Недостатньо даних"}`}</title>
             </polygon>
           );
         })}
@@ -166,19 +177,21 @@ export function DrawingOverlay({
         {showRooms && projectedZones.map(({ zone, points, label }, index) => {
           return <g key={zone.id} data-zone-id={zone.id}>
             <polygon points={points.map(p => `${p.x},${p.y}`).join(" ")} style={{ fill: "none", stroke: "var(--viewer-focus)", strokeDasharray: "6 3", strokeWidth: 2 }} vectorEffect="non-scaling-stroke">
-              <title>{zone.name || `Зона ${index + 1}`} · {zone.height == null ? "Висоту не вказано" : `${zone.height} м`}</title>
+              <title>{`${zone.name || `Зона ${index + 1}`} · ${zone.height == null ? "Висоту не вказано" : `${zone.height} м`}`}</title>
             </polygon>
-            {showRoomLabels && label && <text x={label.x} y={label.y} textAnchor="middle" className={styles.zoneHeight}>
-              <tspan x={label.x} dy="-0.6em">{zone.name || `Зона ${index + 1}`}</tspan>
-              <tspan x={label.x} dy="1.5em" fill={zone.height == null ? "#92400e" : "#475569"}>{zone.height == null ? "Висоту не задано" : `${zone.height.toLocaleString("uk-UA", { minimumFractionDigits: 2 })} м`}</tspan>
-            </text>}
+            {showRoomLabels && label && <foreignObject x={label.x - label.width / 2} y={label.y - label.height / 2}
+              width={label.width} height={label.height} overflow="hidden">
+              <div className={styles.zoneHeight}>
+                <span>{zone.name || `Зона ${index + 1}`}</span>
+                <span style={{ color: zone.height == null ? "#92400e" : "#475569" }}>{zone.height == null ? "Висоту не задано" : `${zone.height.toLocaleString("uk-UA", { minimumFractionDigits: 2 })} м`}</span>
+              </div>
+            </foreignObject>}
           </g>;
         })}
-        {exits.filter(exit => isFinitePoint(exit.position)).map((exit, index) => {
-          const point = controller.worldToScreen(exit.position);
+        {projectedExits.map(({ exit, point, index }) => {
           return <g key={exit.id} data-exit-id={exit.id} transform={`translate(${point.x},${point.y})`}>
-            <title>{exit.name || `Вихід ${index + 1}`} · {exit.source === "dxf" ? "Знайдено в DXF" : "Позначено вручну"}</title>
-            <rect x={-13} y={-13} width={26} height={26} rx={4} style={{ fill: tokens.color.semantic.success }} />
+            <title>{`${exit.name || `Вихід ${index + 1}`} · ${exit.source === "dxf" ? "Знайдено в DXF" : "Позначено вручну"}`}</title>
+            <rect x={-EXIT_SIZE / 2} y={-EXIT_SIZE / 2} width={EXIT_SIZE} height={EXIT_SIZE} rx={4} style={{ fill: tokens.color.semantic.success }} />
             <text textAnchor="middle" dy=".35em" fill="white" fontSize={20}>↗</text>
           </g>;
         })}

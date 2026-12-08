@@ -273,8 +273,23 @@ function DrawingDetailContent({
     if (reprocessing) setConfirmReprocess(true);
     else state.start();
   };
-  const mappedRooms =
-    result?.rooms?.map((r, i) => mapContractRoomToRoom(r, i)) ?? [];
+  // Some API versions mark a room verified merely because it contains a device.
+  const occupiedRooms = new Set<string>();
+  const verifiedRooms = new Set<string>();
+  const verifiedRuleIds = new Set((rules.isError ? [] : rules.data ?? [])
+    .filter(rule => rule.status === "verified").map(rule => rule.id));
+  for (const device of result?.devices ?? []) {
+    if (!device.roomId) continue;
+    occupiedRooms.add(device.roomId);
+    if (device.ruleId && verifiedRuleIds.has(device.ruleId)) verifiedRooms.add(device.roomId);
+  }
+  const mappedRooms = result?.rooms.map((room, index) => {
+    const row = mapContractRoomToRoom(room, index);
+    if (row.ruleStatus === "verified" && occupiedRooms.has(room.id) && !verifiedRooms.has(room.id)) {
+      return { ...row, ruleStatus: "needs_review" as const, rule_status: "needs_review" as const };
+    }
+    return row;
+  }) ?? [];
   const roomBlockingReasons = getRoomBlockingReasons(mappedRooms, false, new Set(features.data?.zones.map(zone => zone.roomId)));
   const editBlockingReasons: string[] = [];
   if (editor.blocked) editBlockingReasons.push("Збережіть або скасуйте зміни плану перед розміщенням");

@@ -1,8 +1,15 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
+import { useState } from "react";
+import userEvent from "@testing-library/user-event";
+import * as http from "@/lib/api";
+import { drawingApi, isDrawingResult } from "@/lib/drawing/drawing-api";
+import { DEMO_RESULT } from "@/lib/drawing/demo-drawing";
+import { DrawingOverlay } from "@/components/drawing/drawing-overlay";
+import { INITIAL_PLAN_LAYERS, PlanLayersPanel } from "@/components/drawing/plan-layers";
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import type { Device, Room } from "@bim/contracts";
+import type { Device, DeviceCreateRequest, DeviceUpdateRequest, Room } from "@bim/contracts";
 import { usePlanEditor } from "@/lib/drawing/use-plan-editor";
 import { ApiHttpError } from "@/lib/api";
 import { PlanEditorPanel, PlanWorkPanel } from "@/components/drawing/plan-editor-panel";
@@ -10,11 +17,33 @@ import { PlanEditOverlay } from "@/components/drawing/plan-edit-overlay";
 import { roomAtPoint, validOutline } from "@/lib/drawing/edit-geometry";
 import type { DrawingViewportController } from "@/lib/drawing/viewer-adapter";
 
-afterEach(cleanup);
+afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 const room: Room = { id: "room", drawingId: "drawing", name: "Office", type: "office", height: 3, area: 100, polygon: [{x:0,y:0},{x:10,y:0},{x:10,y:10},{x:0,y:10}], confirmed: false, source: "auto" };
 const device: Device = { id: "device", drawingId: "drawing", roomId: "room", type: "smoke_detector", position: { x: 1, y: 1 }, layer: "SYS_FIRE_SENSORS" };
+const deviceLayers: Record<Device["type"], string> = {
+  smoke_detector: "SYS_FIRE_SENSORS", heat_detector: "SYS_FIRE_SENSORS", manual_call_point: "SYS_FIRE_MCP",
+  sounder: "SYS_FIRE_SOUNDERS", facp: "SYS_FIRE_FACP",
+};
 function setup(refresh = vi.fn().mockResolvedValue(undefined)) {
-  const api = { regenerateDevices: vi.fn().mockResolvedValue(undefined), createRoom: vi.fn().mockResolvedValue(room), updateRoom: vi.fn().mockResolvedValue(room), deleteRoom: vi.fn().mockResolvedValue(undefined), confirmRooms: vi.fn().mockResolvedValue([room]), createDevice: vi.fn().mockResolvedValue(device), updateDevice: vi.fn().mockResolvedValue(device), deleteDevice: vi.fn().mockResolvedValue(undefined) };
+  const records = new Map([[device.id, device]]);
+  const api = {
+    regenerateDevices: vi.fn().mockResolvedValue(undefined),
+    createRoom: vi.fn().mockResolvedValue(room), updateRoom: vi.fn().mockResolvedValue(room),
+    deleteRoom: vi.fn().mockResolvedValue(undefined), confirmRooms: vi.fn().mockResolvedValue([room]),
+    createDevice: vi.fn(async (drawingId: string, body: DeviceCreateRequest) => {
+      const saved = { ...body, drawingId, id: `device-${records.size}`, roomId: body.roomId ?? null, layer: deviceLayers[body.type], ruleId: null };
+      records.set(saved.id, saved);
+      return saved;
+    }),
+    updateDevice: vi.fn(async (id: string, body: DeviceUpdateRequest) => {
+      const previous = records.get(id);
+      if (!previous) throw new ApiHttpError(404);
+      const saved = { ...previous, ...body, layer: deviceLayers[body.type ?? previous.type] };
+      records.set(id, saved);
+      return saved;
+    }),
+    deleteDevice: vi.fn().mockResolvedValue(undefined),
+  };
   const selectRoom = vi.fn();
   const hook = renderHook(() => usePlanEditor({ drawingId: "drawing", rooms: [room], devices: [device], refresh, selectRoom, api }));
   return { ...hook, api, refresh, selectRoom };
@@ -109,11 +138,123 @@ it("opens a FACP draft from the work panel and guards hidden or unavailable laye
   act(() => { result.current.save(); result.current.save(); });
   await waitFor(() => expect(result.current.draft).toBeNull());
   expect(api.createDevice).toHaveBeenCalledExactlyOnceWith("drawing", { type: "facp", roomId: null, position: { x: 20, y: 12 } });
-  act(() => result.current.beginDevice({ ...device, type: "facp", roomId: null }));
+  const saved = await api.createDevice.mock.results[0].value;
+  expect(saved).toMatchObject({ type: "facp", layer: "SYS_FIRE_FACP", roomId: null });
+  act(() => result.current.beginDevice(saved));
   act(() => result.current.setPosition({ x: 2, y: 3 }));
   act(() => result.current.save());
   await waitFor(() => expect(result.current.draft).toBeNull());
-  expect(api.updateDevice).toHaveBeenCalledWith(device.id, { type: "facp", position: { x: 2, y: 3 }, roomId: room.id });
+  expect(api.updateDevice).toHaveBeenCalledWith(saved.id, { type: "facp", position: { x: 2, y: 3 }, roomId: room.id });
+  await expect(api.updateDevice.mock.results[0].value).resolves.toMatchObject({ id: saved.id, type: "facp", layer: "SYS_FIRE_FACP" });
+});
+
+const controller: DrawingViewportController = {
+  worldToScreen: p => ({ x: 100 + 2 * p.x, y: 200 - 2 * p.y }),
+  screenToWorld: p => ({ x: (p.x - 100) / 2, y: (200 - p.y) / 2 }),
+  subscribeViewportChange: () => () => {}, fitToDrawing: vi.fn(), zoomBy: vi.fn(),
+  getViewport: () => ({ center: { x: 5, y: 5 }, width: 100 }),
+};
+
+function EditorWorkspace() {
+  const [devices, setDevices] = useState<Device[]>([]);
+  const rooms = [{ ...room, rule_status: "verified" as const }];
+  const refresh = async () => {
+    const data = await drawingApi.getDrawing(room.drawingId);
+    if (!isDrawingResult(data)) throw new Error("Expected a drawing result");
+    setDevices(data.devices);
+  };
+  const editor = usePlanEditor({ drawingId: room.drawingId, rooms, devices, refresh, selectRoom: vi.fn() });
+  const props = { editor, rooms, devices, mode: "devices" as const, selectedRoomId: null,
+    selectRoom: vi.fn(), devicesEditable: true, disabled: false };
+  return <>
+    <PlanWorkPanel {...props} />
+    <DrawingOverlay controller={controller} rooms={rooms} devices={devices} showDevices showRooms />
+    <PlanEditOverlay controller={controller} editor={editor} />
+    <PlanEditorPanel {...props} />
+    <PlanLayersPanel rooms={rooms} devices={devices} value={INITIAL_PLAN_LAYERS} onChange={vi.fn()} />
+  </>;
+}
+
+it("hands keyboard focus from Add FACP to the plan, then to the movable marker", async () => {
+  const user = userEvent.setup();
+  render(<EditorWorkspace />);
+  screen.getByRole("button", { name: "Додати ПКП" }).focus();
+  await user.keyboard("{Enter}");
+  expect(screen.getByLabelText("Редактор плану")).toHaveFocus();
+  await user.keyboard("{Enter}");
+  const marker = screen.getByRole("button", { name: "Перемістити прилад" });
+  expect(marker).toHaveFocus();
+  expect(marker).toHaveAttribute("transform", "translate(110,190)");
+  await user.keyboard("{ArrowRight}{Shift>}{ArrowUp}{/Shift}");
+  expect(marker).toHaveAttribute("transform", "translate(111,180)");
+  expect(marker).toHaveFocus();
+});
+
+it("creates, reloads, moves and deletes a FACP through the editor and drawing endpoints", async () => {
+  const user = userEvent.setup();
+  const panel: Device = { id: "saved-panel", type: "facp", roomId: room.id, drawingId: room.drawingId,
+    layer: "SYS_FIRE_FACP", ruleId: null, position: { x: 5, y: 5 } };
+  const moved = { ...panel, position: { x: 5.5, y: 5 } };
+  const result = (devices: Device[]) => Response.json({ ...DEMO_RESULT,
+    drawing: { ...DEMO_RESULT.drawing, id: room.drawingId }, rooms: [room], devices });
+  const requests = vi.spyOn(http, "apiFetch")
+    .mockResolvedValueOnce(Response.json(panel, { status: 201 })).mockResolvedValueOnce(result([panel]))
+    .mockResolvedValueOnce(Response.json(moved)).mockResolvedValueOnce(result([moved]))
+    .mockResolvedValueOnce(new Response(null, { status: 204 })).mockResolvedValueOnce(result([]));
+  const view = render(<EditorWorkspace />);
+  const button = (name: string) => screen.getByRole("button", { name });
+  const saved = () => view.container.querySelector<HTMLElement>('[data-device-id="saved-panel"]');
+  await user.click(button("Додати ПКП"));
+  await user.pointer({ target: screen.getByLabelText("Редактор плану"), keys: "[MouseLeft]", coords: { x: 110, y: 190 } });
+  await user.click(button("Зберегти зміни"));
+  expect(await screen.findByRole("heading", { name: "Приймально-контрольний прилад (ПКП)" })).toBeVisible();
+  expect(saved()?.querySelector('[data-device-symbol="facp"]')).toBeInTheDocument();
+  expect(saved()).toHaveStyle({ left: "110px", top: "190px" });
+  expect(saved()).toHaveAttribute("data-rule-state", "unknown");
+  expect(screen.getByText("Правило не визначено")).toBeVisible();
+  expect(screen.getByRole("checkbox", { name: "ПКП 1" })).toBeChecked();
+  await user.click(button("Перемістити прилад"));
+  fireEvent.keyDown(button("Перемістити прилад"), { key: "ArrowRight" });
+  await user.click(button("Зберегти зміни"));
+  await waitFor(() => expect(saved()).toHaveStyle({ left: "111px", top: "190px" }));
+  expect(screen.getByRole("checkbox", { name: "ПКП 1" })).toBeChecked();
+  await user.click(button("Видалити прилад"));
+  await user.click(button("Підтвердити видалення"));
+  await waitFor(() => expect(saved()).toBeNull());
+  expect(screen.getByRole("checkbox", { name: "ПКП 0" })).toBeChecked();
+  const drawingPath = "/api/v1/drawings/drawing", devicePath = "/api/v1/devices/saved-panel";
+  expect(requests.mock.calls.map(([path, init]) => [init?.method, path])).toEqual([
+    ["POST", drawingPath + "/devices"], ["GET", drawingPath], ["PATCH", devicePath], ["GET", drawingPath],
+    ["DELETE", devicePath], ["GET", drawingPath],
+  ]);
+  for (const [index, expected] of [[0, panel], [2, moved]] as const) {
+    expect(JSON.parse(String(requests.mock.calls[index][1]?.body))).toEqual({
+      type: "facp", roomId: room.id, position: expected.position,
+    });
+  }
+});
+
+it.each(["ambiguous POST", "failed refresh"])("reconciles with GET and never repeats POST after %s", async failure => {
+  const user = userEvent.setup();
+  const panel: Device = { ...device, type: "facp", layer: "SYS_FIRE_FACP", ruleId: null };
+  const refreshed = () => Response.json({ ...DEMO_RESULT,
+    drawing: { ...DEMO_RESULT.drawing, id: room.drawingId }, rooms: [room], devices: [panel] });
+  const requests = vi.spyOn(http, "apiFetch")
+    .mockResolvedValueOnce(failure === "ambiguous POST" ? new Response(null, { status: 502 }) : Response.json(panel, { status: 201 }))
+    .mockResolvedValueOnce(failure === "failed refresh" ? new Response(null, { status: 503 }) : refreshed())
+    .mockResolvedValueOnce(refreshed());
+  render(<EditorWorkspace />);
+  await user.click(screen.getByRole("button", { name: "Додати ПКП" }));
+  await user.keyboard("{Enter}");
+  const save = screen.getByRole("button", { name: "Зберегти зміни" });
+  await user.click(save);
+  const reconcile = await screen.findByRole("button", { name: "Оновити дані після помилки" });
+  expect(save).toBeDisabled();
+  await user.click(save);
+  await user.click(reconcile);
+  await waitFor(() => expect(reconcile).not.toBeInTheDocument());
+  expect(screen.getByRole("checkbox", { name: "ПКП 1" })).toBeChecked();
+  expect(requests.mock.calls.map(([, init]) => init?.method)).toEqual(["POST", "GET", "GET"]);
 });
 
 it.each([400, 401, 403, 404, 422, 500, 502])("retains a FACP draft after HTTP %i and blocks ambiguous retries", async status => {
@@ -145,7 +286,7 @@ it("does not delete until confirmed and can cancel deletion", async () => {
 it("prevents double submission and reconciles ambiguous writes before allowing retry", async () => {
   const { result, api, refresh } = setup();
   api.createDevice.mockRejectedValue(new Error("Device change saved, but result DXF regeneration failed"));
-  act(() => result.current.beginDevice());
+  act(() => result.current.beginDevice("facp"));
   act(() => result.current.setPosition({x:2,y:3}));
   act(() => { result.current.save(); result.current.save(); });
   await waitFor(() => expect(result.current.uncertain).toBe(true));
@@ -161,11 +302,15 @@ it("prevents double submission and reconciles ambiguous writes before allowing r
 it("does not repeat a successful create when refreshing the plan fails", async () => {
   const refresh = vi.fn().mockRejectedValue(new Error("offline"));
   const { result, api } = setup(refresh);
-  act(() => result.current.beginDevice());
+  act(() => result.current.beginDevice("facp"));
   act(() => result.current.setPosition({x:2,y:3}));
   act(() => result.current.save());
   await waitFor(() => expect(result.current.uncertain).toBe(true));
   expect(result.current.draft).toBeNull();
+  act(() => result.current.save());
+  refresh.mockResolvedValueOnce(undefined);
+  await act(() => result.current.reconcile());
+  expect(result.current.uncertain).toBe(false);
   expect(api.createDevice).toHaveBeenCalledOnce();
 });
 

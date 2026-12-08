@@ -14,6 +14,12 @@ export function PlanEditOverlay({ controller, editor }: { controller: DrawingVie
   const [, redraw] = useState(0);
   useEffect(() => observeOverlayViewport(controller, () => redraw(n => n + 1)), [controller]);
   const draft = editor.draft;
+  const marker = useRef<SVGGElement>(null);
+  const focusTarget = draft?.kind === "device" ? (draft.position ? "marker" : "plan") : null;
+  useEffect(() => {
+    if (focusTarget === "plan") root.current?.focus({ preventScroll: true });
+    if (focusTarget === "marker") marker.current?.focus({ preventScroll: true });
+  }, [focusTarget]);
   if (!draft) return null;
   const world = (event: PointerEvent<SVGElement>) => {
     const box = root.current!.getBoundingClientRect();
@@ -55,7 +61,7 @@ export function PlanEditOverlay({ controller, editor }: { controller: DrawingVie
         const delta = ({ ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] } as Record<string, number[]>)[event.key];
         if (delta) { event.preventDefault(); editor.moveVertex(index, controller.screenToWorld({ x: p.x + delta[0] * (event.shiftKey ? 10 : 1), y: p.y + delta[1] * (event.shiftKey ? 10 : 1) })); }
       }} />)}
-    {position && (draft.kind === "device" || draft.kind === "exit") && <g transform={`translate(${position.x},${position.y})`} role="button" tabIndex={editor.busy ? -1 : 0}
+    {position && (draft.kind === "device" || draft.kind === "exit") && <g ref={marker} transform={`translate(${position.x},${position.y})`} role="button" tabIndex={editor.busy ? -1 : 0}
       aria-label={draft.kind === "exit" ? "Перемістити вихід" : "Перемістити прилад"} onPointerDown={event => beginDrag(event, 0, draft.position!)}
       onKeyDown={event => {
         const delta = ({ ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] } as Record<string, number[]>)[event.key];
