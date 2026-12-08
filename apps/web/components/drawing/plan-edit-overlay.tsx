@@ -33,7 +33,13 @@ export function PlanEditOverlay({ controller, editor }: { controller: DrawingVie
   };
   const points = draft.kind === "room" || draft.kind === "zone" ? draft.points.map(p => controller.worldToScreen(p)) : [];
   const position = (draft.kind === "device" || draft.kind === "exit") && draft.position ? controller.worldToScreen(draft.position) : null;
-  return <svg ref={root} className={styles.editOverlay} aria-label="Редактор плану"
+  const choosingPosition = draft.kind === "device" && !position && !editor.busy && !editor.uncertain;
+  return <svg tabIndex={choosingPosition ? 0 : undefined} onKeyDown={event => {
+    if (choosingPosition && event.key === "Enter" && event.target === event.currentTarget) {
+      event.preventDefault();
+      editor.setPosition(controller.getViewport().center);
+    }
+  }} ref={root} className={styles.editOverlay} aria-label="Редактор плану"
     onPointerDown={event => { if (event.button === 0 && event.target === event.currentTarget) editor.addPoint(world(event)); }}
     onPointerMove={move}
     onPointerUp={event => { if (drag.current?.pointer === event.pointerId) { move(event); drag.current = null; root.current?.releasePointerCapture(event.pointerId); } }}

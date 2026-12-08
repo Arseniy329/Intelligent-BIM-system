@@ -587,7 +587,7 @@ function DrawingDetailContent({
                 selectFinding(finding);
               }}
               roomTypes={roomTypes.data} layers={layers} mode={mode} onModeChange={setMode}
-              workPanel={result && !demo && activeTab === "plan" ? <PlanWorkPanel mode={mode} editor={editor} rooms={result.rooms} devices={result.devices} selectedRoomId={selectedRoomId}
+              workPanel={result && !demo && activeTab === "plan" ? <PlanWorkPanel viewerReady={!!controller} hiddenDeviceTypes={layers.hiddenDeviceTypes} mode={mode} editor={editor} rooms={result.rooms} devices={result.devices} selectedRoomId={selectedRoomId}
                 selectRoom={setSelectedRoomId} devicesEditable={metadata.status === "processed"} disabled={state.busy || updateRoomMutation.isPending || state.detail.isFetching}
                 onPlace={api.placeDrawing ? state.startPlacement : undefined} placementDisabled={!result.rooms.length || hasPlacementBlocking} onExit={() => setMode("rooms")} /> : undefined}
               zones={features.data?.zones} exits={features.data?.exits}

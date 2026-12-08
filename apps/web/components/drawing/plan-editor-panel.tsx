@@ -19,10 +19,12 @@ type EditorProps = {
   mode?: "rooms" | "devices"; onTable?: () => void;
 };
 
-export function PlanWorkPanel({ editor: e, rooms, devices, selectedRoomId, selectRoom, devicesEditable, disabled, mode = "rooms", onPlace, placementDisabled, onExit }: EditorProps & {
+export function PlanWorkPanel({ editor: e, rooms, devices, selectedRoomId, selectRoom, devicesEditable, disabled, mode = "rooms", onPlace, placementDisabled, onExit, viewerReady = true, hiddenDeviceTypes = [] }: EditorProps & {
+  viewerReady?: boolean; hiddenDeviceTypes?: string[];
   onPlace?: () => void; placementDisabled?: boolean; onExit?: () => void;
 }) {
   const blocked = disabled || e.blocked;
+  const activeType = e.draft?.kind === "device" ? e.draft.type : devices.find(device => device.id === e.selectedDeviceId)?.type;
   return <fieldset disabled={disabled || e.busy} className={styles.workControls}>
     <legend className="sr-only">Робота на плані</legend>
     <h3>РОБОТА НА ПЛАНІ</h3>
@@ -46,8 +48,10 @@ export function PlanWorkPanel({ editor: e, rooms, devices, selectedRoomId, selec
       {onPlace && <button className={styles.primary} disabled={blocked || placementDisabled} onClick={onPlace}>Розмістити прилади</button>}
       <small>Після підтвердження всіх кімнат</small>
     </> : <>
-      <p className={e.draft ? styles.pending : styles.success}>{e.draft ? "Зміни не збережено" : "✓ Усі зміни збережено"}</p>
-      <button className={styles.primary} disabled={!e.draft || e.uncertain} onClick={e.save}>Зберегти зміни</button>
+      <button disabled={blocked || !devicesEditable || !viewerReady} onClick={() => e.beginDevice("facp")}>Додати ПКП</button>
+      {activeType && hiddenDeviceTypes.includes(activeType) && <small role="status">Шар «{DEVICE_LABELS[activeType]}» приховано. Увімкніть його в розділі «Шари креслення», щоб бачити збережений прилад.</small>}
+      <p className={e.draft || e.uncertain || e.error ? styles.pending : styles.success}>{e.uncertain ? "Результат операції потребує перевірки" : e.draft ? "Зміни не збережено" : e.error ? "Операцію не завершено" : "✓ Усі зміни збережено"}</p>
+      <button className={styles.primary} disabled={!e.draft || e.uncertain || e.draft.kind === "device" && !e.draft.position} onClick={e.save}>Зберегти зміни</button>
       <button onClick={() => { e.cancel(); if (!e.draft) onExit?.(); }}>{e.draft ? "Скасувати всі зміни" : "Вийти з редагування"}</button>
       <small>Кімнати та прилади — різні режими</small>
     </>}
@@ -100,12 +104,12 @@ export function PlanEditorPanel({ editor: e, rooms, devices, selectedRoomId, dev
         <button onClick={e.cancel}>Скасувати зміни</button>
       </>}
       {draft?.kind === "device" && <>
-        <h4>{draft.id ? "Перемістити прилад" : "Додати прилад"}</h4>
-        <label>Тип приладу<select aria-label="Тип приладу" value={draft.type} onChange={event => e.setType(event.target.value as Device["type"])}>
+        <h4>{draft.id ? "Перемістити прилад" : draft.type === "facp" ? "Новий ПКП" : "Додати прилад"}</h4>
+        <label>Тип приладу<select disabled={e.uncertain} aria-label="Тип приладу" value={draft.type} onChange={event => e.setType(event.target.value as Device["type"])}>
           {Object.entries(DEVICE_LABELS).map(([type, label]) => <option key={type} value={type}>{label}</option>)}
         </select></label>
         <p className={styles.pending}>Зміни не збережено</p>
-        <small>Клацніть на плані або перетягніть прилад. Стрілки пересувають вибраний прилад.</small>
+        <small>{draft.position ? "Уточніть положення мишею або стрілками та збережіть зміни." : "Виберіть місце на кресленні. З клавіатури перейдіть на план і натисніть Enter, щоб почати з центру."}</small>
       </>}
       {draft?.kind === "zone" && <>
         <p>Обведіть частину вибраного приміщення багатокутником. Додайте решту зон окремо. Перетягування вершин уточнює межі.</p>

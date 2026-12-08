@@ -4,7 +4,8 @@ import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@t
 import { afterEach, expect, it, vi } from "vitest";
 import type { Device, Room } from "@bim/contracts";
 import { usePlanEditor } from "@/lib/drawing/use-plan-editor";
-import { PlanEditorPanel } from "@/components/drawing/plan-editor-panel";
+import { ApiHttpError } from "@/lib/api";
+import { PlanEditorPanel, PlanWorkPanel } from "@/components/drawing/plan-editor-panel";
 import { PlanEditOverlay } from "@/components/drawing/plan-edit-overlay";
 import { roomAtPoint, validOutline } from "@/lib/drawing/edit-geometry";
 import type { DrawingViewportController } from "@/lib/drawing/viewer-adapter";
@@ -83,6 +84,47 @@ it("creates the selected device type and saves a moved device in DXF world coord
   act(() => result.current.save());
   await waitFor(() => expect(result.current.draft).toBeNull());
   expect(api.updateDevice).toHaveBeenCalledWith("device", {type:"smoke_detector",position:{x:25,y:20},roomId:null});
+});
+
+it("opens a FACP draft from the work panel and guards hidden or unavailable layers", async () => {
+  const { result, api } = setup();
+  const props = { rooms: [room], devices: [device], selectedRoomId: null, selectRoom: vi.fn(), devicesEditable: true, disabled: false, mode: "devices" as const };
+  const panel = (ready: boolean) => <PlanWorkPanel {...props} viewerReady={ready} hiddenDeviceTypes={["facp"]} editor={result.current} />;
+  const view = render(panel(false));
+  const add = screen.getByRole("button", { name: "Додати ПКП" });
+  expect(add).toBeDisabled();
+  view.rerender(panel(true));
+  fireEvent.click(add);
+  view.rerender(panel(true));
+  expect(result.current.draft).toMatchObject({ kind: "device", id: null, type: "facp", position: null });
+  expect(add).toBeDisabled();
+  expect(screen.getByText(/приховано/)).toBeVisible();
+  expect(screen.getByRole("button", { name: "Зберегти зміни" })).toBeDisabled();
+  act(() => result.current.cancel());
+  expect(api.createDevice).not.toHaveBeenCalled();
+  act(() => result.current.beginDevice("facp"));
+  act(() => result.current.addPoint({ x: 20, y: 12 }));
+  act(() => { result.current.save(); result.current.save(); });
+  await waitFor(() => expect(result.current.draft).toBeNull());
+  expect(api.createDevice).toHaveBeenCalledExactlyOnceWith("drawing", { type: "facp", roomId: null, position: { x: 20, y: 12 } });
+  act(() => result.current.beginDevice({ ...device, type: "facp", roomId: null }));
+  act(() => result.current.setPosition({ x: 2, y: 3 }));
+  act(() => result.current.save());
+  await waitFor(() => expect(result.current.draft).toBeNull());
+  expect(api.updateDevice).toHaveBeenCalledWith(device.id, { type: "facp", position: { x: 2, y: 3 }, roomId: room.id });
+});
+
+it.each([400, 401, 403, 404, 422, 500, 502])("retains a FACP draft after HTTP %i and blocks ambiguous retries", async status => {
+  const { result, api } = setup();
+  api.createDevice.mockRejectedValue(new ApiHttpError(status));
+  act(() => result.current.beginDevice("facp"));
+  act(() => result.current.setPosition({ x: 2, y: 3 }));
+  act(() => result.current.save());
+  await waitFor(() => expect(result.current.busy).toBe(false));
+  expect(result.current.draft).toMatchObject({ type: "facp", position: { x: 2, y: 3 } });
+  expect(result.current.uncertain).toBe(status >= 500);
+  expect(result.current.notice).toBeNull();
+  expect(api.createDevice).toHaveBeenCalledTimes(1);
 });
 
 it("does not delete until confirmed and can cancel deletion", async () => {
