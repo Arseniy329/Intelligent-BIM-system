@@ -37,9 +37,10 @@ export function usePlanEditor({ drawingId, rooms, refresh, selectRoom, api = edi
   const run = async (action: () => Promise<unknown>) => {
     if (lock.current) return;
     lock.current = true; setBusy(true); setError(null); setNotice(null);
+    let applied = false;
     try {
       await action();
-      setNotice("Зміни збережено.");
+      applied = true;
       setDraft(null); setDeletion(null); setUncertain(false);
     } catch (cause) {
       // A failed response can follow a committed write (including a DXF 502).
@@ -47,7 +48,13 @@ export function usePlanEditor({ drawingId, rooms, refresh, selectRoom, api = edi
       setUncertain(!(cause instanceof ApiHttpError && [400, 401, 403, 404, 422].includes(cause.statusCode)));
       setError(cause instanceof Error ? `Не вдалося завершити операцію. ${cause.message}. Оновіть дані перед наступною зміною.` : "Не вдалося завершити операцію. Оновіть дані перед наступною зміною.");
     } finally {
-      try { await refresh(); } catch { setNotice(null); setError("Не вдалося оновити план. Оновіть дані перед наступною зміною."); setUncertain(true); }
+      try {
+        await refresh();
+        if (applied) setNotice("Зміни збережено.");
+      } catch {
+        setError("Не вдалося оновити план. Оновіть дані перед наступною зміною.");
+        setUncertain(true);
+      }
       lock.current = false; setBusy(false);
     }
   };

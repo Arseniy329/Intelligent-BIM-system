@@ -21,6 +21,7 @@ export function projectDevice(device: Device, controller: DrawingViewportControl
 }
 
 export const ROOM_LABEL_HEIGHT = 40;
+type LabelBox = DrawingPoint & OverlaySize;
 type Interval = [number, number];
 
 function interiorSpans(points: readonly DrawingPoint[], y: number): Interval[] {
@@ -40,7 +41,7 @@ function interiorSpans(points: readonly DrawingPoint[], y: number): Interval[] {
  * ends and either side of each vertex covers the whole band, including concave notches.
  * Text stays at a readable CSS size; small rooms fall back to the full summary below.
  */
-export function roomLabelPlacement(points: readonly DrawingPoint[], size: OverlaySize, height = ROOM_LABEL_HEIGHT, occupiedRows: readonly number[] = []) {
+export function roomLabelPlacement(points: readonly DrawingPoint[], size: OverlaySize, height = ROOM_LABEL_HEIGHT, obstacles: readonly LabelBox[] = []) {
   if (points.length < 3 || !points.every(isFinitePoint)) return null;
   const bounds = points.reduce((range, point) => ({ min: Math.min(range.min, point.y), max: Math.max(range.max, point.y) }), { min: Infinity, max: -Infinity });
   const halfHeight = height / 2;
@@ -52,8 +53,6 @@ export function roomLabelPlacement(points: readonly DrawingPoint[], size: Overla
     // Prefer the room anchor; constrain it only when its text box would leave the viewport.
     const y = Math.max(8 + halfHeight, Math.min(size.height - 8 - halfHeight, minY + (maxY - minY) * fraction));
     if (y < minY || y > maxY) continue;
-    // A zone name and its height occupy two lines centred on the same anchor.
-    if (occupiedRows.some(row => Math.abs(row - y) < halfHeight + ROOM_LABEL_HEIGHT / 2 + 4)) continue;
     const top = y - halfHeight - 4, bottom = y + halfHeight + 4;
     const levels = [top, bottom];
     for (const point of points) {
@@ -67,6 +66,19 @@ export function roomLabelPlacement(points: readonly DrawingPoint[], size: Overla
         return end > start ? [[start, end]] : [];
       }));
       if (!spans.length) break;
+    }
+    // Keep the readable text box clear of zone labels and visible device symbols.
+    for (const obstacle of obstacles) {
+      if (Math.abs(y - obstacle.y) >= halfHeight + obstacle.height / 2 + 4) continue;
+      const start = obstacle.x - obstacle.width / 2 - 4;
+      const end = obstacle.x + obstacle.width / 2 + 4;
+      spans = spans.flatMap(([left, right]): Interval[] => {
+        if (end <= left || start >= right) return [[left, right]];
+        const free: Interval[] = [];
+        if (left < start) free.push([left, start]);
+        if (end < right) free.push([end, right]);
+        return free;
+      });
     }
     for (const [left, right] of spans) {
       const visibleLeft = Math.max(8, left), visibleRight = Math.min(size.width - 8, right);

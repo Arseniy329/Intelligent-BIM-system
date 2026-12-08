@@ -50,8 +50,8 @@ export function PlanWorkPanel({ editor: e, rooms, devices, selectedRoomId, selec
     </> : <>
       <button disabled={blocked || !devicesEditable || !viewerReady} onClick={() => e.beginDevice("facp")}>Додати ПКП</button>
       {activeType && hiddenDeviceTypes.includes(activeType) && <small role="status">Шар «{DEVICE_LABELS[activeType]}» приховано. Увімкніть його в розділі «Шари креслення», щоб бачити збережений прилад.</small>}
-      <p className={e.draft || e.uncertain || e.error ? styles.pending : styles.success}>{e.uncertain ? "Результат операції потребує перевірки" : e.draft ? "Зміни не збережено" : e.error ? "Операцію не завершено" : "✓ Усі зміни збережено"}</p>
-      <button className={styles.primary} disabled={!e.draft || e.uncertain || e.draft.kind === "device" && !e.draft.position} onClick={e.save}>Зберегти зміни</button>
+      <p className={e.busy || e.draft || e.uncertain || e.error ? styles.pending : styles.success}>{e.busy ? "Збереження й оновлення плану…" : e.uncertain ? "Результат операції потребує перевірки" : e.draft ? "Зміни не збережено" : e.error ? "Операцію не завершено" : "✓ Усі зміни збережено"}</p>
+      <button className={styles.primary} disabled={!e.draft || e.uncertain} onClick={e.save}>Зберегти зміни</button>
       <button onClick={() => { e.cancel(); if (!e.draft) onExit?.(); }}>{e.draft ? "Скасувати всі зміни" : "Вийти з редагування"}</button>
       <small>Кімнати та прилади — різні режими</small>
     </>}
@@ -108,8 +108,8 @@ export function PlanEditorPanel({ editor: e, rooms, devices, selectedRoomId, dev
         <label>Тип приладу<select disabled={e.uncertain} aria-label="Тип приладу" value={draft.type} onChange={event => e.setType(event.target.value as Device["type"])}>
           {Object.entries(DEVICE_LABELS).map(([type, label]) => <option key={type} value={type}>{label}</option>)}
         </select></label>
-        <p className={styles.pending}>Зміни не збережено</p>
-        <small>{draft.position ? "Уточніть положення мишею або стрілками та збережіть зміни." : "Виберіть місце на кресленні. З клавіатури перейдіть на план і натисніть Enter, щоб почати з центру."}</small>
+        <p className={styles.pending}>{e.uncertain ? "Очікує звірки з сервером" : "Зміни не збережено"}</p>
+        <small>{e.uncertain ? "Оновіть дані після помилки, щоб перевірити збережене положення." : draft.position ? "Уточніть положення мишею або стрілками та збережіть зміни." : "Виберіть місце на кресленні. З клавіатури перейдіть на план і натисніть Enter, щоб почати з центру."}</small>
       </>}
       {draft?.kind === "zone" && <>
         <p>Обведіть частину вибраного приміщення багатокутником. Додайте решту зон окремо. Перетягування вершин уточнює межі.</p>

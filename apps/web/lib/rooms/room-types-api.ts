@@ -68,18 +68,21 @@ export async function fetchRoomTypes(signal?: AbortSignal): Promise<RoomType[]> 
     if (!response.ok) {
       throw new ApiHttpError(response.status, "Failed to fetch room types");
     }
-    const data: RoomType[] = await response.json();
-    return data;
+    const data: unknown = await response.json();
+    if (Array.isArray(data) && data.every(item => item && typeof item.code === "string" &&
+      typeof item.name === "string" && Array.isArray(item.examples))) return data;
+    return DEFAULT_ROOM_TYPES;
   } catch {
     return DEFAULT_ROOM_TYPES;
   }
 }
 
-export function useRoomTypes(initialData?: RoomType[]) {
+export function useRoomTypes(initialData?: RoomType[], enabled = true) {
   return useQuery({
     queryKey: ["room-types"],
     queryFn: ({ signal }) => fetchRoomTypes(signal),
     staleTime: 1000 * 60 * 60,
+    enabled,
     initialDataUpdatedAt: initialData ? undefined : 0,
     initialData: initialData ?? DEFAULT_ROOM_TYPES,
   });

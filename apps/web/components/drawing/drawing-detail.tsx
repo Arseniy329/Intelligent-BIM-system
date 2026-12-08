@@ -83,7 +83,6 @@ function DrawingDetailContent({
   initialTab?: DrawingTab;
 }) {
   const state = useDrawingDetail(id, api, demo);
-  const roomTypes = useRoomTypes();
   const updateRoomMutation = useUpdateRoomMutation(id);
   const [activeTab, setActiveTab] = useState<DrawingTab>(initialTab);
   const [selectedRoomId, setSelectedRoomId] = useState<string | null>(null);
@@ -97,6 +96,7 @@ function DrawingDetailContent({
   const [editingRoom, setEditingRoom] = useState<Room | null>(null);
   const [isEditingRoomDirty, setIsEditingRoomDirty] = useState(false);
   const loadedResult = state.detail.data && isDrawingResult(state.detail.data) ? state.detail.data : null;
+  const roomTypes = useRoomTypes(undefined, !demo && !!loadedResult?.rooms.length);
   const queryClient = useQueryClient();
   const featureOptions = (revision: number) => ({
     queryKey: ["drawing-features", id, revision],

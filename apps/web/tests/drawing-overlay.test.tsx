@@ -151,9 +151,9 @@ describe("BIM-60 overlay", () => {
     const polygon = [{ x: 0, y: 0 }, { x: 300, y: 0 }, { x: 300, y: 300 }, { x: 0, y: 300 }];
     const viewport = { width: 300, height: 300 };
     const zone = roomLabelPlacement(polygon, viewport)!;
-    const room = roomLabelPlacement(polygon, viewport, 56, [zone.y])!;
+    const room = roomLabelPlacement(polygon, viewport, 56, [zone])!;
     expect(Math.abs(zone.y - room.y)).toBeGreaterThan((zone.height + room.height) / 2);
-    expect(roomLabelPlacement(polygon, { width: 300, height: 80 }, 56, [40])).toBeNull();
+    expect(roomLabelPlacement(polygon, { width: 300, height: 80 }, 56, [{ x: 150, y: 40, width: 300, height: 40 }])).toBeNull();
   });
 
   it("omits labels without readable room space and fits partially visible rooms", () => {

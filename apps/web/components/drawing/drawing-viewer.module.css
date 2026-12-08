@@ -101,7 +101,18 @@
   overflow-wrap: anywhere;
 }
 .roomSummary span { color: var(--viewer-text); font-weight: 600; }
-.roomLabel span { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.roomLabel span {
+  display: block;
+  width: fit-content;
+  max-width: 100%;
+  margin-inline: auto;
+  padding-inline: 3px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  background: var(--viewer-surface);
+  border-radius: 2px;
+}
 .roomLabel span:first-child { font-weight: 600; }
 .viewer .deviceMarker {
   position: absolute;

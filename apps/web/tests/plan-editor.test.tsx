@@ -99,7 +99,9 @@ it("opens a FACP draft from the work panel and guards hidden or unavailable laye
   expect(result.current.draft).toMatchObject({ kind: "device", id: null, type: "facp", position: null });
   expect(add).toBeDisabled();
   expect(screen.getByText(/приховано/)).toBeVisible();
-  expect(screen.getByRole("button", { name: "Зберегти зміни" })).toBeDisabled();
+  fireEvent.click(screen.getByRole("button", { name: "Зберегти зміни" }));
+  expect(result.current.error).toMatch(/указати місце/);
+  expect(api.createDevice).not.toHaveBeenCalled();
   act(() => result.current.cancel());
   expect(api.createDevice).not.toHaveBeenCalled();
   act(() => result.current.beginDevice("facp"));

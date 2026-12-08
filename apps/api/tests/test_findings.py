@@ -1471,13 +1471,23 @@ class TestFindingsApiIntegration(unittest.TestCase):
             "signedUrl": "https://storage.example/dxf"
         }
 
-        with patch(
-            "src.modules.drawings.router.generate_and_upload_result_dxf",
-            return_value=f"{self.user_id}/{self.drawing_id}/result.dxf",
-        ):
+        bucket = self.supabase.storage.from_.return_value
+        source_file = FIXTURES_DXF1 / "01_simple_rooms_mm.dxf"
+        bucket.download.return_value = source_file.read_bytes()
+        with tempfile.TemporaryDirectory() as out:
+            result_file = Path(out) / "result.dxf"
+            bucket.upload.side_effect = lambda path, file, file_options: shutil.copyfile(
+                file, result_file
+            )
             place_resp = self.client.post(f"/api/v1/drawings/{self.drawing_id}/place")
+            self.assertEqual(place_resp.status_code, 200, place_resp.text)
+            inserts = ezdxf.readfile(result_file).modelspace().query(
+                'INSERT[layer=="SYS_FIRE_FACP"]'
+            )
+            self.assertEqual(len(inserts), 1)
+            self.assertEqual(inserts[0].dxf.name, "FIRE_FACP")
+            self.assertEqual(tuple(inserts[0].dxf.insert)[:2], (500.0, 500.0))
 
-        self.assertEqual(place_resp.status_code, 200, place_resp.text)
         facp_rows = [r for r in self.devices_table.rows if r.get("type") == "facp"]
         self.assertEqual(len(facp_rows), 1)
         self.assertEqual(facp_rows[0]["id"], manual_facp["id"])
@@ -1494,6 +1504,7 @@ class TestFindingsApiIntegration(unittest.TestCase):
         detail_facp = [d for d in detail_resp.json()["devices"] if d["type"] == "facp"]
         self.assertEqual(len(detail_facp), 1)
         self.assertEqual(detail_facp[0]["id"], manual_facp["id"])
+        self.assertEqual(detail_facp[0]["position"], {"x": 500.0, "y": 500.0})
 
 
 class TestFindingsMigrationSecurity(unittest.TestCase):

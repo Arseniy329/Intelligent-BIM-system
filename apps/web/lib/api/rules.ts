@@ -51,14 +51,19 @@ async function getErrorDetail(response: Response): Promise<string> {
 
 function toRule(raw: unknown): Rule {
   const record = (raw ?? {}) as Record<string, unknown>;
+  const code = record.ruleId ?? record.rule_id;
+  let scope: string | null | undefined;
+  if (Array.isArray(record.roomTypes) && record.roomTypes.every(type => typeof type === "string")) {
+    scope = record.roomTypes.length ? record.roomTypes.join(", ") : null;
+  } else if (record.room_type === null || typeof record.room_type === "string") {
+    scope = record.room_type;
+  }
   return {
     id: String(record.id ?? ""),
-    ruleId: typeof record.ruleId === "string" ? record.ruleId : undefined,
+    ruleId: typeof code === "string" ? code.trim() || undefined : undefined,
     rule: String(record.rule ?? record.name ?? ""),
     value: String(record.value ?? ""),
-    room_type: Array.isArray(record.roomTypes) && record.roomTypes.every(code => typeof code === "string")
-      ? record.roomTypes.join(", ") || null
-      : record.room_type === null || typeof record.room_type === "string" ? record.room_type : undefined,
+    room_type: scope,
     room_height_min: (record.room_height_min ?? null) as number | null,
     room_height_max: (record.room_height_max ?? null) as number | null,
     document: String(record.document ?? ""),

@@ -93,24 +93,6 @@ export function DrawingOverlay({
     const points = zone.polygon.map(point => controller.worldToScreen(point));
     return points.every(isFinitePoint) ? [{ zone, points, label: roomLabelPlacement(points, viewport) }] : [];
   }), [zones, controller, viewport]);
-  const projectedRooms = useMemo(() => {
-    return rooms.flatMap((room) => {
-      const points = projectRoom(room, controller);
-      return points
-        ? [
-            {
-              room,
-              points,
-              label:
-                viewport.width && viewport.height
-                  ? roomLabelPlacement(points, viewport, 56, projectedZones.flatMap(({ zone, label }) => zone.roomId === room.id && label ? [label.y] : []))
-                  : undefined,
-            },
-          ]
-        : [];
-    });
-  }, [controller, rooms, viewport, projectedZones]);
-
   const projectedDevices = useMemo(() => {
     return devices.flatMap((device) => {
       const point = projectDevice(device, controller);
@@ -126,6 +108,19 @@ export function DrawingOverlay({
       return isVisible && point ? [{ device, point }] : [];
     });
   }, [controller, devices, viewport]);
+  const projectedRooms = useMemo(() => {
+    const deviceSize: number = PLAN_MARKER_LAYOUT.deviceHitTargetPx;
+    const obstacles = showDevices ? projectedDevices.map(({ point }) => ({
+      ...point, width: deviceSize, height: deviceSize,
+    })) : [];
+    for (const { label } of projectedZones) if (label) obstacles.push(label);
+    return rooms.flatMap(room => {
+      const points = projectRoom(room, controller);
+      if (!points) return [];
+      const label = roomLabelPlacement(points, viewport, 56, obstacles);
+      return [{ room, points, label }];
+    });
+  }, [controller, rooms, viewport, projectedZones, projectedDevices, showDevices]);
   const projected = {
     rooms: showRooms ? projectedRooms : [],
     devices: showDevices ? projectedDevices : [],
