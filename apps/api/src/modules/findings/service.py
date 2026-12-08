@@ -46,6 +46,7 @@ from src.modules.placement.service import (
     _shoelace_area,
     _valid_shape,
     build_placement_targets,
+    coverage_axis_spacing_m,
     effective_grid_step_m,
     row_coords,
     row_height_m,
@@ -1449,7 +1450,20 @@ def _evaluate_detector_target(
         min_area_per_det = (
             max_area if (max_area is not None and max_area > 0) else (step_m * step_m)
         )
-        expected_max_count = math.ceil(target_area_m2 / min_area_per_det) + 1
+        area_based = math.ceil(target_area_m2 / min_area_per_det)
+        # BIM-283: повне покриття з кроком ≤ норми вже змушує певну сітку, і для
+        # видовжених/великих приміщень їй потрібно БІЛЬШЕ приладів, ніж дає оцінка
+        # лише за площею (напр. 20×15 м, крок 9 м → сітка 3×2 = 6 проти
+        # ceil(300/80)+1 = 5). Тож «надлишок» рахуємо від максимуму площевої та
+        # геометричної (сітки покриття) оцінок — тим самим кроком, що й розміщення,
+        # — інакше коректне повне покриття хибно позначалося б як надлишок.
+        # Генуінну надмірність (прилади надто близько) ловить окремий поріг нижче.
+        min_x, min_y, max_x, max_y = target_poly_m.bounds
+        axis_m = coverage_axis_spacing_m(grid_rule, max_wall_threshold)
+        grid_based = max(1, math.ceil((max_x - min_x) / axis_m)) * max(
+            1, math.ceil((max_y - min_y) / axis_m)
+        )
+        expected_max_count = max(area_based, grid_based) + 1
         min_pair_dist = _min_pairwise_distance(pts)
         if len(pts) > expected_max_count or min_pair_dist < 0.5 * step_m - 1e-4:
             findings.append(

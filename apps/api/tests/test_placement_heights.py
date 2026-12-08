@@ -246,12 +246,19 @@ class TestPlaceTargets(unittest.TestCase):
         self.assertGreater(len(high.devices), len(low.devices))
 
     def test_step_is_converted_to_drawing_units(self) -> None:
+        # BIM-283: крок переводиться в одиниці креслення й не перевищує норму
+        # (рівномірна сітка робить його ≤ норми — меншим бути можна, більшим ні).
         (outcome,) = self._place([room_row("a", 3.0)])
         xs = sorted({round(device.x, 3) for device in outcome.devices})
         assert outcome.rule is not None
-        expected_mm = effective_grid_step_m(outcome.rule) / SCALE_MM
+        max_step_mm = effective_grid_step_m(outcome.rule) / SCALE_MM
         self.assertGreater(len(xs), 1)
-        self.assertAlmostEqual(xs[1] - xs[0], expected_mm, places=2)
+        gaps = [b - a for a, b in zip(xs, xs[1:], strict=False)]
+        # крок додатний, у масштабі креслення (мм) і не більший за норму
+        self.assertGreater(min(gaps), 0.0)
+        self.assertLessEqual(max(gaps), max_step_mm + 1e-6)
+        # сітка рівномірна: кроки між сусідніми стовпцями майже однакові
+        self.assertAlmostEqual(max(gaps), min(gaps), places=2)
 
     def test_room_without_height_gets_no_devices(self) -> None:
         no_height, with_height = self._place([room_row("a", None), room_row("b", 3.0)])
@@ -523,10 +530,18 @@ class TestPlaceTargets(unittest.TestCase):
     def test_failure_in_one_room_does_not_cancel_the_others(self) -> None:
         real_place = place_devices_from_rule
 
-        def fail_for_bad_room(coords: Any, rule: Any, unit_scale_m: Any = None) -> Any:
+        def fail_for_bad_room(
+            coords: Any,
+            rule: Any,
+            unit_scale_m: Any = None,
+            *,
+            max_wall_distance_m: Any = None,
+        ) -> Any:
             if coords[0] == (0.0, 0.0) and coords[-1] == (0.0, 7_000.0):
                 raise ValueError("Invalid or empty room polygon")
-            return real_place(coords, rule, unit_scale_m)
+            return real_place(
+                coords, rule, unit_scale_m, max_wall_distance_m=max_wall_distance_m
+            )
 
         bad = room_row("bad", 3.0)
         bad["polygon"] = rect_mm(0, 0, 40, 7)  # розпізнаємо за останньою точкою
