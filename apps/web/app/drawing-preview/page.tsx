@@ -3,9 +3,14 @@ import { DrawingPreview } from "@/components/drawing/drawing-preview";
 import { AppShell } from "@/components/layout/app-shell";
 import { createClient } from "@/lib/supabase/server";
 import { DrawingResultDemo } from "@/components/drawing/drawing-result-demo";
+import { ViolationMarkersHarness } from "@/components/drawing/violation-markers-harness";
 import { isDrawingDemoEnabled } from "@/lib/drawing/demo-mode";
 
-export default async function DrawingPreviewPage({ searchParams }: { searchParams?: Promise<{ result?: string }> }) {
+export default async function DrawingPreviewPage({
+  searchParams,
+}: {
+  searchParams?: Promise<{ result?: string; harness?: string }>;
+}) {
   // Match the proxy's local-only exception without bypassing other protected routes.
   if (process.env.NODE_ENV !== "development") {
     const supabase = await createClient();
@@ -13,6 +18,11 @@ export default async function DrawingPreviewPage({ searchParams }: { searchParam
     if (error || !data?.claims) redirect("/login");
   }
 
-  const showResult = isDrawingDemoEnabled() && (await searchParams)?.result === "true";
+  const params = await searchParams;
+  if (process.env.NODE_ENV === "development" && params?.harness === "violation-markers") {
+    return <AppShell><ViolationMarkersHarness /></AppShell>;
+  }
+
+  const showResult = isDrawingDemoEnabled() && params?.result === "true";
   return <AppShell>{showResult ? <DrawingResultDemo /> : <DrawingPreview />}</AppShell>;
 }
