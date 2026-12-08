@@ -1,0 +1,453 @@
+// @vitest-environment jsdom
+import "@testing-library/jest-dom/vitest";
+import React from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { DrawingResult } from "@bim/contracts";
+import type { Rule } from "@/lib/api/rules";
+import { fetchRules } from "@/lib/api/rules";
+import { DEFAULT_ROOM_TYPES } from "@/lib/rooms/room-types-api";
+import {
+  ALL_ROOM_TYPES_FILTER,
+  UNIVERSAL_ROOM_TYPE_FILTER,
+  filterRulesByRoomType,
+  formatRuleRoomTypeScope,
+  groupRulesByRoomType,
+  normalizeRoomTypeCode,
+  resolveRulesForRoom,
+} from "@/lib/rules/room-type-rules";
+import { RoomsTable } from "@/components/rooms/rooms-table";
+import { RoomEditForm } from "@/components/rooms/room-edit-form";
+import { RulesTable } from "@/components/rules/rules-table";
+import { DrawingDetail } from "@/components/drawing/drawing-detail";
+import { formatBlockingActions, getRoomBlockingReasons, type Room } from "@/types/rooms";
+
+vi.mock("@/lib/api/rules", async (importOriginal) => {
+  const original = await importOriginal<typeof import("@/lib/api/rules")>();
+  return { ...original, fetchRules: vi.fn() };
+});
+vi.mock("@/lib/drawing/plan-features-api", () => ({
+  planFeaturesApi: {
+    zones: vi.fn(async () => []),
+    exits: vi.fn(async () => []),
+    createZone: vi.fn(),
+    updateZone: vi.fn(),
+    deleteZone: vi.fn(),
+    createExit: vi.fn(),
+    deleteExit: vi.fn(),
+  },
+}));
+vi.mock("@/lib/drawing/findings", async (importOriginal) => {
+  const original = await importOriginal<typeof import("@/lib/drawing/findings")>();
+  return { ...original, fetchFindings: vi.fn(async () => []) };
+});
+
+const SAMPLE_RULES: Rule[] = [
+  {
+    id: "r-smoke-35",
+    rule: "Крок сітки димових сповіщувачів (висота до 3,5 м)",
+    value: "9 м",
+    room_type: null,
+    room_height_min: null,
+    room_height_max: 3.5,
+    document: "ДСТУ EN 54-14:2021",
+    clause: "6.5.2",
+    link: "https://uas.gov.ua/dbn",
+    status: "verified",
+    checked_at: "2026-11-20T10:00:00Z",
+  },
+  {
+    id: "r-kitchen-35",
+    rule: "Крок сітки теплових сповіщувачів у кухнях (до 3,5 м)",
+    value: "5 м",
+    room_type: "kitchen",
+    room_height_min: null,
+    room_height_max: 3.5,
+    document: "ДБН В.2.5-56:2014",
+    clause: "Додаток Б, табл. Б.2",
+    link: "https://uas.gov.ua/dbn",
+    status: "needs_verification",
+    checked_at: "2026-12-04T10:00:00Z",
+  },
+  {
+    id: "r-kitchen-60",
+    rule: "Крок сітки теплових сповіщувачів у кухнях (3,5–6,0 м)",
+    value: "4,5 м",
+    room_type: "kitchen",
+    room_height_min: 3.5,
+    room_height_max: 6.0,
+    document: "ДБН В.2.5-56:2014",
+    clause: "Додаток Б, табл. Б.2",
+    link: null,
+    status: "needs_review",
+    checked_at: null,
+  },
+  {
+    id: "r-sleeping-sounder",
+    rule: "Вимоги до оповіщувачів у спальних приміщеннях",
+    value: "75 дБА",
+    room_type: "sleeping_room",
+    room_height_min: null,
+    room_height_max: null,
+    document: "ДСТУ EN 54-14:2021",
+    clause: "6.7.2",
+    link: null,
+    status: "verified",
+    checked_at: "2026-11-20T10:00:00Z",
+  },
+  {
+    id: "r-corridor-label",
+    rule: "Ширина шляхів евакуації",
+    value: "1,2 м",
+    room_type: "коридор",
+    room_height_min: null,
+    room_height_max: null,
+    document: "ДБН В.2.2-40:2018",
+    clause: "5.1",
+    link: null,
+    status: "verified",
+    checked_at: "2026-11-20T10:00:00Z",
+  },
+];
+
+function renderWithClient(ui: React.ReactElement) {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  });
+  return render(<QueryClientProvider client={client}>{ui}</QueryClientProvider>);
+}
+
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+});
+
+describe("room-type-rules resolution, filtering & grouping helpers (BIM-248)", () => {
+  it("returns insufficient_data when room type is missing, empty, or unknown", () => {
+    for (const missing of [null, undefined, "", "   ", "unknown"]) {
+      const res = resolveRulesForRoom(SAMPLE_RULES, missing, 3.0, DEFAULT_ROOM_TYPES);
+      expect(res.status).toBe("insufficient_data");
+      expect(res.applicableRules).toEqual([]);
+    }
+  });
+
+  it("prioritizes type-specific rules before general rules and respects room height bounds", () => {
+    const kitchenLow = resolveRulesForRoom(SAMPLE_RULES, "kitchen", 3.0, DEFAULT_ROOM_TYPES);
+    expect(kitchenLow.status).toBe("resolved");
+    if (kitchenLow.status === "resolved") {
+      expect(kitchenLow.specificRules.map((r) => r.id)).toEqual(["r-kitchen-35"]);
+      expect(kitchenLow.generalRules.map((r) => r.id)).toEqual(["r-smoke-35"]);
+      expect(kitchenLow.applicableRules.map((r) => r.id)).toEqual(["r-kitchen-35", "r-smoke-35"]);
+    }
+
+    const kitchenTall = resolveRulesForRoom(SAMPLE_RULES, "kitchen", 4.5, DEFAULT_ROOM_TYPES);
+    expect(kitchenTall.status).toBe("resolved");
+    if (kitchenTall.status === "resolved") {
+      expect(kitchenTall.specificRules.map((r) => r.id)).toEqual(["r-kitchen-60"]);
+      expect(kitchenTall.generalRules).toEqual([]);
+    }
+
+    const office = resolveRulesForRoom(SAMPLE_RULES, "office", 3.0, DEFAULT_ROOM_TYPES);
+    expect(office.status).toBe("resolved");
+    if (office.status === "resolved") {
+      expect(office.specificRules).toEqual([]);
+      expect(office.generalRules.map((r) => r.id)).toEqual(["r-smoke-35"]);
+    }
+  });
+
+  it("normalizes both canonical codes and Ukrainian room type names", () => {
+    expect(normalizeRoomTypeCode("kitchen", DEFAULT_ROOM_TYPES)).toBe("kitchen");
+    expect(normalizeRoomTypeCode("коридор", DEFAULT_ROOM_TYPES)).toBe("corridor");
+    expect(normalizeRoomTypeCode("Кухня", DEFAULT_ROOM_TYPES)).toBe("kitchen");
+    expect(formatRuleRoomTypeScope(SAMPLE_RULES[0], DEFAULT_ROOM_TYPES)).toBe("Усі типи приміщень");
+    expect(formatRuleRoomTypeScope(SAMPLE_RULES[1], DEFAULT_ROOM_TYPES)).toBe("Кухня");
+    expect(formatRuleRoomTypeScope(SAMPLE_RULES[4], DEFAULT_ROOM_TYPES)).toBe("Коридор, шлях евакуації");
+  });
+
+  it("filters and groups rules cleanly by room type", () => {
+    expect(filterRulesByRoomType(SAMPLE_RULES, ALL_ROOM_TYPES_FILTER, DEFAULT_ROOM_TYPES)).toHaveLength(5);
+    expect(filterRulesByRoomType(SAMPLE_RULES, UNIVERSAL_ROOM_TYPE_FILTER, DEFAULT_ROOM_TYPES).map((r) => r.id)).toEqual([
+      "r-smoke-35",
+    ]);
+    expect(filterRulesByRoomType(SAMPLE_RULES, "kitchen", DEFAULT_ROOM_TYPES).map((r) => r.id)).toEqual([
+      "r-kitchen-35",
+      "r-kitchen-60",
+      "r-smoke-35",
+    ]);
+    expect(filterRulesByRoomType(SAMPLE_RULES, "corridor", DEFAULT_ROOM_TYPES).map((r) => r.id)).toEqual([
+      "r-corridor-label",
+      "r-smoke-35",
+    ]);
+
+    const groups = groupRulesByRoomType(SAMPLE_RULES, DEFAULT_ROOM_TYPES);
+    expect(groups.map((g) => g.key)).toEqual([
+      "corridor",
+      "sleeping_room",
+      "kitchen",
+      UNIVERSAL_ROOM_TYPE_FILTER,
+    ]);
+    expect(groups[2].label).toBe("Кухня");
+    expect(groups[2].rules.map((r) => r.id)).toEqual(["r-kitchen-35", "r-kitchen-60"]);
+    expect(groups[3].label).toBe("Усі типи приміщень (загальні)");
+  });
+});
+
+describe("RoomsTable & RoomEditForm room-type rule visibility and mandatory type validation", () => {
+  const typedAndUntypedRooms: Room[] = [
+    {
+      id: "r-kitchen",
+      number: "101",
+      name: "Кухня",
+      roomType: "kitchen",
+      height: 3.0,
+      area: 18,
+      source: "auto",
+      isConfirmed: true,
+    },
+    {
+      id: "r-office",
+      number: "102",
+      name: "Кабінет",
+      roomType: "office",
+      height: 3.0,
+      area: 24,
+      source: "auto",
+      isConfirmed: true,
+    },
+    {
+      id: "r-untyped",
+      number: "103",
+      name: "Без типу",
+      roomType: null,
+      height: 3.0,
+      area: 16,
+      source: "auto",
+      isConfirmed: true,
+    },
+  ];
+
+  it("displays applicable rules for typed rooms, 'недостатньо даних' without type, and blocks placement", () => {
+    const onViewRulesForType = vi.fn();
+    renderWithClient(
+      <RoomsTable
+        rooms={typedAndUntypedRooms}
+        roomTypes={DEFAULT_ROOM_TYPES}
+        rules={SAMPLE_RULES}
+        onViewRulesForType={onViewRulesForType}
+      />,
+    );
+
+    expect(screen.getByRole("columnheader", { name: "Правила для типу" })).toBeInTheDocument();
+
+    const kitchenRow = screen.getByText("101 · Кухня").closest("tr")!;
+    expect(within(kitchenRow).getByText("Для типу")).toBeInTheDocument();
+    expect(
+      within(kitchenRow).getByText("Крок сітки теплових сповіщувачів у кухнях (до 3,5 м)"),
+    ).toBeInTheDocument();
+    fireEvent.click(within(kitchenRow).getByRole("button", { name: /Усі правила \(2\)/ }));
+    expect(onViewRulesForType).toHaveBeenCalledWith("kitchen");
+
+    const officeRow = screen.getByText("102 · Кабінет").closest("tr")!;
+    expect(within(officeRow).getByText("Загальне")).toBeInTheDocument();
+    expect(
+      within(officeRow).getByText("Крок сітки димових сповіщувачів (висота до 3,5 м)"),
+    ).toBeInTheDocument();
+
+    const untypedRow = screen.getByText("103 · Без типу").closest("tr")!;
+    expect(within(untypedRow).getByText("недостатньо даних")).toBeInTheDocument();
+    expect(within(untypedRow).getByText("Тип не визначено")).toBeInTheDocument();
+    expect(within(untypedRow).getByText("Не обрано тип приміщення")).toBeInTheDocument();
+
+    // Blocking alert explicitly calls out mandatory room type for placement
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent("Для 103 оберіть тип.");
+    expect(alert).toHaveTextContent("Тип приміщення обов’язковий для розміщення приладів.");
+  });
+
+  it("enforces mandatory room type even for zoned rooms in blocking reasons and actions", () => {
+    const zonedUntyped: Room = {
+      id: "r-zoned",
+      number: "201",
+      name: "Хол із зонами",
+      roomType: "unknown",
+      height: null,
+      area: 45,
+      source: "auto",
+      isConfirmed: true,
+    };
+    const zonedIds = new Set(["r-zoned"]);
+    expect(getRoomBlockingReasons([zonedUntyped], false, zonedIds)).toEqual(["? Недостатньо даних"]);
+    const actionText = formatBlockingActions([zonedUntyped], {}, zonedIds);
+    expect(actionText).toContain("Для 201 оберіть тип.");
+    expect(actionText).not.toContain("вкажіть висоту");
+  });
+
+  it("shows live rules preview in RoomEditForm: 'недостатньо даних' until a room type is selected", () => {
+    const untypedRoom: Room = {
+      id: "r-edit",
+      number: "105",
+      name: "Приміщення 105",
+      roomType: null,
+      height: 3.0,
+      area: 20,
+      source: "auto",
+      isConfirmed: true,
+    };
+
+    renderWithClient(
+      <RoomEditForm room={untypedRoom} roomTypes={DEFAULT_ROOM_TYPES} rules={SAMPLE_RULES} />,
+    );
+
+    const preview = screen.getByRole("region", { name: "Правила для обраного типу" });
+    expect(within(preview).getByText("недостатньо даних")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Тип приміщення"), { target: { value: "kitchen" } });
+    expect(within(preview).queryByText("недостатньо даних")).not.toBeInTheDocument();
+    expect(
+      within(preview).getByText("Крок сітки теплових сповіщувачів у кухнях (до 3,5 м)"),
+    ).toBeInTheDocument();
+  });
+});
+
+describe("RulesTable room-type filtering and grouping + DrawingDetail integration", () => {
+  it("renders Ukrainian room-type labels, filters by room type, and toggles room-type grouping", () => {
+    const { rerender } = render(
+      <RulesTable
+        rules={SAMPLE_RULES}
+        roomTypes={DEFAULT_ROOM_TYPES}
+        roomTypeFilter={ALL_ROOM_TYPES_FILTER}
+      />,
+    );
+
+    const table = screen.getByRole("table");
+    expect(within(table).getByRole("columnheader", { name: "Тип приміщення" })).toBeInTheDocument();
+    expect(within(table).getAllByText("Кухня")).toHaveLength(2);
+    expect(within(table).getByText("Спальне приміщення")).toBeInTheDocument();
+    expect(within(table).getByText("Коридор, шлях евакуації")).toBeInTheDocument();
+    expect(within(table).getByText("Усі типи приміщень")).toBeInTheDocument();
+
+    // Toggle grouping by room type
+    const groupBtn = screen.getByRole("button", { name: "Групувати за типом приміщення" });
+    expect(groupBtn).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(groupBtn);
+    expect(groupBtn).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("region", { name: "Правила для типу: Кухня" })).toBeInTheDocument();
+    expect(
+      screen.getByRole("region", { name: "Правила для типу: Спальне приміщення" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("region", { name: "Правила для типу: Усі типи приміщень (загальні)" }),
+    ).toBeInTheDocument();
+
+    // Filter to kitchen (shows kitchen-specific + universal, excludes sleeping_room & corridor)
+    rerender(
+      <RulesTable
+        rules={SAMPLE_RULES}
+        roomTypes={DEFAULT_ROOM_TYPES}
+        roomTypeFilter="kitchen"
+      />,
+    );
+    expect(
+      screen.getByText("Крок сітки теплових сповіщувачів у кухнях (до 3,5 м)"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("Крок сітки димових сповіщувачів (висота до 3,5 м)"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText("Вимоги до оповіщувачів у спальних приміщеннях"),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText("Ширина шляхів евакуації")).not.toBeInTheDocument();
+  });
+
+  it("links RoomsTable room-type rules to the DrawingDetail 'Правила й норми' tab with room-type filter and untyped warning", async () => {
+    vi.mocked(fetchRules).mockResolvedValue(SAMPLE_RULES);
+
+    const drawingResult: DrawingResult = {
+      drawing: {
+        id: "dwg-248",
+        ownerId: "user-1",
+        originalFileName: "office-kitchen.dxf",
+        storagePath: "drawings/office-kitchen.dxf",
+        resolvedUnits: "m",
+        status: "processed",
+        errorMessage: null,
+        createdAt: "2026-12-08T10:00:00Z",
+      },
+      rooms: [
+        {
+          id: "room-k",
+          drawingId: "dwg-248",
+          name: "Кухня 101",
+          type: "kitchen",
+          height: 3.0,
+          area: 18,
+          polygon: [{ x: 0, y: 0 }, { x: 4, y: 0 }, { x: 4, y: 4.5 }, { x: 0, y: 4.5 }],
+          source: "auto",
+          confirmed: true,
+        },
+        {
+          id: "room-missing",
+          drawingId: "dwg-248",
+          name: "Кімната 102",
+          type: null,
+          height: 3.0,
+          area: 20,
+          polygon: [{ x: 4, y: 0 }, { x: 8, y: 0 }, { x: 8, y: 5 }, { x: 4, y: 5 }],
+          source: "auto",
+          confirmed: true,
+        },
+      ],
+      devices: [],
+      sourceDownloadUrl: "https://example.test/source.dxf",
+      sourceDownloadUrlExpiresAt: "2099-01-01T00:00:00Z",
+      downloadUrl: "https://example.test/result.dxf",
+      downloadUrlExpiresAt: "2099-01-01T00:00:00Z",
+    };
+
+    renderWithClient(
+      <DrawingDetail
+        id="dwg-248"
+        initialTab="rooms"
+        api={{
+          getDrawing: vi.fn().mockResolvedValue(drawingResult),
+          processDrawing: vi.fn(),
+          placeDrawing: vi.fn(),
+        }}
+      />,
+    );
+
+    // Placement is blocked because room-missing has no room type
+    const placeButton = await screen.findByRole("button", { name: "Розмістити" });
+    expect(placeButton).toBeDisabled();
+
+    // Kitchen row shows kitchen-specific rule and button to open filtered Rules tab
+    const kitchenLink = await screen.findByRole("button", { name: /Усі правила \(2\)/ });
+    const missingRow = screen.getByText("Кімната 102").closest("tr")!;
+    expect(within(missingRow).getByText("недостатньо даних")).toBeInTheDocument();
+
+    fireEvent.click(kitchenLink);
+
+    // Switched to 'Правила й норми' tab pre-filtered to 'kitchen'
+    expect(screen.getByRole("tab", { name: "Правила й норми" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(
+      screen.getByText(/Для 1 приміщення не задано тип — статус «недостатньо даних»/),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Кухня (1)" })).toHaveAttribute("aria-pressed", "true");
+    expect(
+      screen.getByText("Крок сітки теплових сповіщувачів у кухнях (до 3,5 м)"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText("Вимоги до оповіщувачів у спальних приміщеннях"),
+    ).not.toBeInTheDocument();
+
+    // Clicking "Усі типи" chip reveals all rules
+    fireEvent.click(screen.getByRole("button", { name: "Усі типи" }));
+    expect(
+      screen.getByText("Вимоги до оповіщувачів у спальних приміщеннях"),
+    ).toBeInTheDocument();
+  });
+});

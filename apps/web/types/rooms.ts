@@ -306,7 +306,8 @@ export function pluralizeRooms(count: number): string {
  */
 export function formatBlockingActions(
   rooms: Room[],
-  options?: { hasUnsavedChanges?: boolean }
+  options?: { hasUnsavedChanges?: boolean },
+  zonedRoomIds: ReadonlySet<string> = new Set()
 ): string {
   const parts: string[] = [];
 
@@ -331,17 +332,29 @@ export function formatBlockingActions(
     }
   }
 
-  // 2. Rooms missing type or height
-  const incompleteRooms = rooms.filter((room) => !isRoomDataComplete(room));
+  // 2. Rooms missing type or height (zoned rooms get heights per zone, but still require room type!)
+  const incompleteRooms = rooms.filter((room) => {
+    const isZoned = Boolean(room.id && zonedRoomIds.has(room.id));
+    if (isZoned) {
+      return (
+        room.roomType == null ||
+        room.roomType.trim() === "" ||
+        room.roomType === "unknown"
+      );
+    }
+    return !isRoomDataComplete(room);
+  });
   if (incompleteRooms.length > 0) {
     for (const room of incompleteRooms) {
       const label = room.number ?? room.name;
+      const isZoned = Boolean(room.id && zonedRoomIds.has(room.id));
       const typeMissing =
         room.roomType == null ||
         room.roomType.trim() === "" ||
         room.roomType === "unknown";
       const heightMissing =
-        room.height == null || room.height <= 0 || !Number.isFinite(room.height);
+        !isZoned &&
+        (room.height == null || room.height <= 0 || !Number.isFinite(room.height));
 
       if (typeMissing && heightMissing) {
         parts.push(`Для ${label} оберіть тип та вкажіть висоту.`);

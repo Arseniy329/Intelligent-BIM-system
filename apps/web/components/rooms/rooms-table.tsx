@@ -29,6 +29,12 @@ import {
   RuleStatusBadge,
 } from "@/components/rooms/badges";
 import { useRoomTypes, getRoomTypeName } from "@/lib/rooms/room-types-api";
+import type { Rule } from "@/lib/api/rules";
+import {
+  INSUFFICIENT_DATA_TEXT,
+  isRoomTypeAssigned,
+  resolveRulesForRoom,
+} from "@/lib/rules/room-type-rules";
 import {
   Table,
   TableHeader,
@@ -44,6 +50,9 @@ export interface RoomsTableProps {
   zones?: PlanRoomZone[];
   rooms: RoomWithZones[];
   roomTypes?: RoomType[];
+  rules?: Rule[];
+  rulesLoading?: boolean;
+  rulesError?: boolean;
   selectedRoomId?: string | null;
   hasUnsavedChanges?: boolean;
   onSelectRoom?: (room: Room) => void;
@@ -52,6 +61,7 @@ export interface RoomsTableProps {
   onVerifyRoom?: (room: Room) => void;
   onConfirmRoom?: (room: Room) => void;
   onConfirmAllRooms?: () => void;
+  onViewRulesForType?: (roomTypeCode: string) => void;
   onZoneSaved?: (zone: RoomZone, height: number) => void;
   hasError?: boolean;
   errorMessage?: string | null;
@@ -193,6 +203,9 @@ export function RoomsTable({
   zones = [],
   rooms,
   roomTypes: propRoomTypes,
+  rules,
+  rulesLoading = false,
+  rulesError = false,
   selectedRoomId,
   hasUnsavedChanges = false,
   onSelectRoom,
@@ -201,6 +214,7 @@ export function RoomsTable({
   onVerifyRoom,
   onConfirmRoom,
   onConfirmAllRooms,
+  onViewRulesForType,
   onZoneSaved,
   hasError = false,
   errorMessage = null,
@@ -255,7 +269,9 @@ export function RoomsTable({
   ).length;
 
   // Check blocking reasons for the bottom warning banner
-  const blockingReasons = getRoomBlockingReasons(rooms, hasUnsavedChanges, new Set(zones.map(zone => zone.roomId)));
+  const zonedRoomIds = new Set(zones.map((zone) => zone.roomId));
+  const missingTypeCount = rooms.filter((r) => !isRoomTypeAssigned(r.roomType)).length;
+  const blockingReasons = getRoomBlockingReasons(rooms, hasUnsavedChanges, zonedRoomIds);
   const hasBlocking = !isEmptyError && blockingReasons.length > 0;
 
   const handleRoomClick = (room: Room) => {
@@ -312,12 +328,13 @@ export function RoomsTable({
         <Table>
           <TableHeader>
             <TableRow className="bg-[var(--bim-color-surface-subtle)]">
-              <TableHead className="w-[28%]">Приміщення</TableHead>
-              <TableHead className="w-[18%]">Тип</TableHead>
-              <TableHead className="w-[12%]">Висота</TableHead>
-              <TableHead className="w-[12%]">Джерело</TableHead>
-              <TableHead className="w-[14%]">Підтвердження</TableHead>
-              <TableHead className="w-[10%]">Дані</TableHead>
+              <TableHead className="w-[20%]">Приміщення</TableHead>
+              <TableHead className="w-[15%]">Тип</TableHead>
+              <TableHead className="w-[21%]">Правила для типу</TableHead>
+              <TableHead className="w-[10%]">Висота</TableHead>
+              <TableHead className="w-[10%]">Джерело</TableHead>
+              <TableHead className="w-[10%]">Підтвердження</TableHead>
+              <TableHead className="w-[8%]">Дані</TableHead>
               <TableHead className="w-[6%] text-right">Дія</TableHead>
             </TableRow>
           </TableHeader>
@@ -325,7 +342,7 @@ export function RoomsTable({
             {rooms.length === 0 ? (
               <TableRow>
                 <TableCell
-                  colSpan={7}
+                  colSpan={8}
                   className={cn(
                     "h-28 text-center",
                     isEmptyError
@@ -408,6 +425,113 @@ export function RoomsTable({
                           Тип не визначено
                         </span>
                       )}
+                    </TableCell>
+
+                    {/* Column 3: Правила для типу */}
+                    <TableCell>
+                      {!isRoomTypeAssigned(room.roomType) ? (
+                        <span
+                          data-slot="room-rules-insufficient"
+                          className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700"
+                        >
+                          <span aria-hidden="true">!</span>
+                          <span>{INSUFFICIENT_DATA_TEXT}</span>
+                        </span>
+                      ) : rulesLoading ? (
+                        <span className="text-xs text-slate-500">Завантаження правил…</span>
+                      ) : rulesError ? (
+                        <span className="text-xs text-amber-800">Не вдалося завантажити правила</span>
+                      ) : rules === undefined ? (
+                        <span className="text-xs text-slate-500">—</span>
+                      ) : (() => {
+                        const roomHasZones = zones.some((z) => z.roomId === room.id);
+                        const resolution = resolveRulesForRoom(
+                          rules,
+                          room.roomType,
+                          roomHasZones ? null : room.height,
+                          catalog,
+                        );
+                        if (resolution.status !== "resolved") {
+                          return (
+                            <span
+                              data-slot="room-rules-insufficient"
+                              className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700"
+                            >
+                              <span aria-hidden="true">!</span>
+                              <span>{INSUFFICIENT_DATA_TEXT}</span>
+                            </span>
+                          );
+                        }
+                        if (resolution.applicableRules.length === 0) {
+                          return (
+                            <span data-slot="room-rules-empty" className="text-xs text-slate-500">
+                              Правил для типу не знайдено
+                            </span>
+                          );
+                        }
+                        const specificIds = new Set(resolution.specificRules.map((item) => item.id));
+                        const previewRules = resolution.applicableRules.slice(0, 2);
+                        const extraCount = resolution.applicableRules.length - previewRules.length;
+                        return (
+                          <div data-slot="room-applicable-rules" className="space-y-1 text-xs">
+                            <ul className="space-y-1">
+                              {previewRules.map((rule) => {
+                                const isSpecific = specificIds.has(rule.id);
+                                const needsReview =
+                                  rule.status === "needs_verification" || rule.status === "needs_review";
+                                return (
+                                  <li key={rule.id} className="leading-snug">
+                                    <div className="flex flex-wrap items-center gap-1">
+                                      <span
+                                        className={cn(
+                                          "inline-flex items-center rounded px-1.5 py-0.25 text-[10px] font-medium",
+                                          isSpecific
+                                            ? "bg-sky-50 text-sky-800 border border-sky-200"
+                                            : "bg-slate-100 text-slate-700 border border-slate-200",
+                                        )}
+                                      >
+                                        {isSpecific ? "Для типу" : "Загальне"}
+                                      </span>
+                                      {needsReview && (
+                                        <span
+                                          title="Треба перевірити"
+                                          className="inline-flex items-center rounded bg-amber-50 px-1 text-[10px] font-semibold text-amber-800 border border-amber-200"
+                                        >
+                                          ?
+                                        </span>
+                                      )}
+                                      <span
+                                        className="font-medium text-slate-800 line-clamp-1"
+                                        title={rule.rule}
+                                      >
+                                        {rule.rule}
+                                      </span>
+                                    </div>
+                                    {(rule.document || rule.clause) && (
+                                      <span className="block text-[11px] text-slate-500">
+                                        {[rule.document, rule.clause].filter(Boolean).join(" · ")}
+                                      </span>
+                                    )}
+                                  </li>
+                                );
+                              })}
+                            </ul>
+                            {onViewRulesForType ? (
+                              <button
+                                type="button"
+                                onClick={() => onViewRulesForType(resolution.roomTypeCode)}
+                                className="text-[11px] font-semibold text-[var(--bim-color-brand-primary)] hover:underline cursor-pointer"
+                              >
+                                Усі правила ({resolution.applicableRules.length}) →
+                              </button>
+                            ) : extraCount > 0 ? (
+                              <span className="block text-[11px] text-slate-500">
+                                +{extraCount} ще
+                              </span>
+                            ) : null}
+                          </div>
+                        );
+                      })()}
                     </TableCell>
 
                     {/* Column 3: Висота */}
@@ -531,7 +655,7 @@ export function RoomsTable({
                     const zoneLabel = zone.name || `Зона ${index + 1}`;
                     return <TableRow key={`${room.id}:${zone.id}`} data-testid="room-zone-row" data-zone-id={zone.id} aria-label={`Зона ${zoneLabel} приміщення ${room.name}`} className="bg-slate-50/50">
                       <TableCell className="pl-8 text-sm font-medium text-muted-foreground">↳ {zoneLabel}</TableCell>
-                      <TableCell><span className="text-xs text-slate-600">Частина {room.name} · {zone.area.toLocaleString("uk-UA")} м²</span></TableCell>
+                      <TableCell colSpan={2}><span className="text-xs text-slate-600">Частина {room.name} · {zone.area.toLocaleString("uk-UA")} м²</span></TableCell>
                       <TableCell>
                         {isValidZoneHeight(zone.height) ? (
                           <span data-slot="zone-height-value" className="font-mono text-xs text-slate-800">
@@ -567,7 +691,7 @@ export function RoomsTable({
                         <TableCell className="pl-8 text-sm font-medium text-muted-foreground">
                           <span data-slot="zone-name">↳ {zoneLabel}</span>
                         </TableCell>
-                        <TableCell>
+                        <TableCell colSpan={2}>
                           <span className="text-xs text-slate-600">
                             Частина {room.name}
                             {typeof zone.area === "number"
@@ -650,7 +774,8 @@ export function RoomsTable({
             data-slot="room-blocking-description"
             className="text-xs text-amber-800 leading-relaxed"
           >
-            {formatBlockingActions(rooms.filter(room => !zones.some(zone => zone.roomId === room.id)), { hasUnsavedChanges })}
+            {formatBlockingActions(rooms, { hasUnsavedChanges }, zonedRoomIds)}
+            {missingTypeCount > 0 && " Тип приміщення обов’язковий для розміщення приладів."}
             {zones.some(zone => zone.height == null) && " Для зон без висоти введіть висоту в окремому рядку. Решта зон обробляються незалежно."}
           </p>
 
