@@ -640,17 +640,16 @@ export function RoomsTable({
                         );
                         const allRoomZones = [...propRoomZones, ...embeddedRoomZones];
                         if (allRoomZones.length > 0) {
+                          const preliminaryZoneInputs = allRoomZones.map((zone) => ({
+                            id: zone.id,
+                            name: zone.name,
+                            height: zone.height,
+                          }));
                           const resolution = resolveRulesForZonedRoom(
                             rules,
                             room.roomType,
-                            allRoomZones,
+                            preliminaryZoneInputs,
                             catalog,
-                            {
-                              skippedZoneReasons,
-                              uncoveredRemainderReason: room.id
-                                ? (uncoveredRemainderByRoom.get(room.id) ?? null)
-                                : null,
-                            },
                           );
                           if (resolution.status !== "resolved") {
                             return (
@@ -663,6 +662,15 @@ export function RoomsTable({
                               </span>
                             );
                           }
+                          const historicalSkippedZonesCount = allRoomZones.filter(
+                            (zone) =>
+                              skippedZoneReasons.has(zone.id) ||
+                              ("skipped" in zone && Boolean(zone.skipped)) ||
+                              ("skipReason" in zone && Boolean(zone.skipReason?.trim())),
+                          ).length;
+                          const historicalRemainderReason = room.id
+                            ? (uncoveredRemainderByRoom.get(room.id) ?? null)
+                            : null;
                           return (
                             <RuleResolutionSummary
                               applicableRules={resolution.applicableRules}
@@ -671,8 +679,8 @@ export function RoomsTable({
                               roomTypeCode={resolution.roomTypeCode}
                               scope="room"
                               isPreliminary={resolution.isPreliminary}
-                              uncoveredRemainderReason={resolution.uncoveredRemainderReason}
-                              skippedZonesCount={resolution.skippedZones.length}
+                              uncoveredRemainderReason={historicalRemainderReason}
+                              skippedZonesCount={historicalSkippedZonesCount}
                               onViewRulesForType={onViewRulesForType}
                             />
                           );
@@ -823,7 +831,7 @@ export function RoomsTable({
                     const zoneLabel = zone.name || `Зона ${index + 1}`;
                     const zoneSkipReason = skippedZoneReasons.get(zone.id) ?? null;
                     const zoneResolution =
-                      !zoneSkipReason && rules !== undefined && !rulesLoading && !rulesError
+                      rules !== undefined && !rulesLoading && !rulesError
                         ? resolveRulesForRoom(rules, room.roomType, zone.height, catalog)
                         : null;
                     return <TableRow key={`${room.id}:${zone.id}`} data-testid="room-zone-row" data-zone-id={zone.id} aria-label={`Зона ${zoneLabel} приміщення ${room.name}`} className="bg-slate-50/50">
@@ -834,21 +842,29 @@ export function RoomsTable({
                           <span data-slot="zone-rules-insufficient" className="text-xs text-slate-500">
                             {INSUFFICIENT_DATA_TEXT}
                           </span>
-                        ) : zoneSkipReason ? (
-                          <div data-slot="zone-rules-skipped" className="space-y-0.5 text-xs">
-                            <span className="inline-flex items-center rounded border border-amber-200 bg-amber-50 px-1.5 py-0.25 text-[10px] font-medium text-amber-800">
-                              Зону пропущено (останнє розміщення)
-                            </span>
-                            <p className="text-[11px] text-slate-600">{zoneSkipReason}</p>
+                        ) : zoneResolution?.status === "resolved" || zoneSkipReason ? (
+                          <div className="space-y-1.5">
+                            {zoneResolution && zoneResolution.status === "resolved" && (
+                              <RuleResolutionSummary
+                                applicableRules={zoneResolution.applicableRules}
+                                specificRuleIds={new Set(zoneResolution.specificRules.map((item) => item.id))}
+                                heightUnverifiedRules={zoneResolution.heightUnverifiedRules}
+                                roomTypeCode={zoneResolution.roomTypeCode}
+                                scope="zone"
+                              />
+                            )}
+                            {zoneSkipReason && (
+                              <div
+                                data-slot="zone-last-placement-skip"
+                                className="rounded border border-amber-200 bg-amber-50/70 px-1.5 py-1 text-[11px] text-amber-900"
+                              >
+                                <span className="block text-[10px] font-semibold">
+                                  Дані останнього розміщення: зону пропущено
+                                </span>
+                                <p className="text-slate-700">{zoneSkipReason}</p>
+                              </div>
+                            )}
                           </div>
-                        ) : zoneResolution && zoneResolution.status === "resolved" ? (
-                          <RuleResolutionSummary
-                            applicableRules={zoneResolution.applicableRules}
-                            specificRuleIds={new Set(zoneResolution.specificRules.map((item) => item.id))}
-                            heightUnverifiedRules={zoneResolution.heightUnverifiedRules}
-                            roomTypeCode={zoneResolution.roomTypeCode}
-                            scope="zone"
-                          />
                         ) : (
                           <span className="text-xs text-slate-400">—</span>
                         )}
@@ -881,7 +897,7 @@ export function RoomsTable({
                         skippedZoneReasons.get(zone.id) ||
                         (zone.skipped ? ZONE_SKIPPED_TEXT : null);
                       const zoneResolution =
-                        !zoneSkipReason && rules !== undefined && !rulesLoading && !rulesError
+                        rules !== undefined && !rulesLoading && !rulesError
                           ? resolveRulesForRoom(rules, room.roomType, zone.height, catalog)
                           : null;
                       return (
@@ -909,21 +925,29 @@ export function RoomsTable({
                             <span data-slot="zone-rules-insufficient" className="text-xs text-slate-500">
                               {INSUFFICIENT_DATA_TEXT}
                             </span>
-                          ) : zoneSkipReason ? (
-                            <div data-slot="zone-rules-skipped" className="space-y-0.5 text-xs">
-                              <span className="inline-flex items-center rounded border border-amber-200 bg-amber-50 px-1.5 py-0.25 text-[10px] font-medium text-amber-800">
-                                Зону пропущено (останнє розміщення)
-                              </span>
-                              <p className="text-[11px] text-slate-600">{zoneSkipReason}</p>
+                          ) : zoneResolution?.status === "resolved" || zoneSkipReason ? (
+                            <div className="space-y-1.5">
+                              {zoneResolution && zoneResolution.status === "resolved" && (
+                                <RuleResolutionSummary
+                                  applicableRules={zoneResolution.applicableRules}
+                                  specificRuleIds={new Set(zoneResolution.specificRules.map((item) => item.id))}
+                                  heightUnverifiedRules={zoneResolution.heightUnverifiedRules}
+                                  roomTypeCode={zoneResolution.roomTypeCode}
+                                  scope="zone"
+                                />
+                              )}
+                              {zoneSkipReason && (
+                                <div
+                                  data-slot="zone-last-placement-skip"
+                                  className="rounded border border-amber-200 bg-amber-50/70 px-1.5 py-1 text-[11px] text-amber-900"
+                                >
+                                  <span className="block text-[10px] font-semibold">
+                                    Дані останнього розміщення: зону пропущено
+                                  </span>
+                                  <p className="text-slate-700">{zoneSkipReason}</p>
+                                </div>
+                              )}
                             </div>
-                          ) : zoneResolution && zoneResolution.status === "resolved" ? (
-                            <RuleResolutionSummary
-                              applicableRules={zoneResolution.applicableRules}
-                              specificRuleIds={new Set(zoneResolution.specificRules.map((item) => item.id))}
-                              heightUnverifiedRules={zoneResolution.heightUnverifiedRules}
-                              roomTypeCode={zoneResolution.roomTypeCode}
-                              scope="zone"
-                            />
                           ) : (
                             <span className="text-xs text-slate-400">—</span>
                           )}

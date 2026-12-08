@@ -621,7 +621,7 @@ describe("RoomsTable & RoomEditForm room-type rule visibility and mandatory type
     expect(within(roomUnverified).getByText("Правило для висоти від 5 м")).toBeInTheDocument();
   });
 
-  it("handles edited room contour (3m inside, 6m outside/skipped, >=5m rule): labels unverified list as preliminary and excludes skipped zone & uncovered remainder from applicability", () => {
+  it("keeps preliminary zone rule selection unfiltered by historical skippedZoneReasons and shows last-placement skips separately in RoomsTable", () => {
     const ruleFrom5m: Rule = {
       id: "r-from-5m",
       rule: "Правило для висоти від 5 м",
@@ -718,9 +718,12 @@ describe("RoomsTable & RoomEditForm room-type rule visibility and mandatory type
     expect(
       within(parentWithReport).getByText(PRELIMINARY_ZONE_SELECTION_TEXT),
     ).toBeInTheDocument();
-    // >= 5 m rule MUST NOT be shown as applicable for the room or any zone row when 6 m zone was skipped
-    expect(screen.queryByText("Правило для висоти від 5 м")).not.toBeInTheDocument();
-    expect(within(parentWithReport).getByText("Правило без обмежень висоти")).toBeInTheDocument();
+    // Historical skips from placementReport MUST NOT filter out >= 5 m from preliminary candidates
+    const parentApplicable = parentWithReport.querySelector(
+      '[data-slot="room-applicable-rules"]',
+    ) as HTMLElement;
+    expect(within(parentApplicable).getByText("Правило для висоти від 5 м")).toBeInTheDocument();
+    expect(within(parentApplicable).getByText("Правило без обмежень висоти")).toBeInTheDocument();
 
     // Skips from the report are isolated in a separate "last placement data" section
     const lastPlacementSkips = parentWithReport.querySelector(
@@ -735,18 +738,26 @@ describe("RoomsTable & RoomEditForm room-type rule visibility and mandatory type
       within(lastPlacementSkips).getByText(`Решта приміщення (пропущено): ${remainderReason}`),
     ).toBeInTheDocument();
 
-    // Inside 3 m zone keeps unrestricted rule
+    // Inside 3 m zone keeps only unrestricted rule
     const insideZoneRow = screen.getByLabelText("Зона Всередині 3 м приміщення Зала після редагування");
     expect(within(insideZoneRow).getByText("Правило без обмежень висоти")).toBeInTheDocument();
     expect(within(insideZoneRow).queryByText("Правило для висоти від 5 м")).not.toBeInTheDocument();
 
-    // Outside 6 m zone is explicitly marked as skipped in last placement (never renders >= 5 m as applicable)
-    const outsideZoneRow = screen.getByLabelText("Зона Зовні 6 м приміщення Зала після редагування");
+    // 6 m zone keeps >= 5 m among its preliminary candidates AND shows previous skip strictly in history
+    const sixMeterZoneRow = screen.getByLabelText("Зона Зовні 6 м приміщення Зала після редагування");
+    const sixMeterCandidates = sixMeterZoneRow.querySelector(
+      '[data-slot="zone-applicable-rules"]',
+    ) as HTMLElement;
+    expect(within(sixMeterCandidates).getByText("Правило для висоти від 5 м")).toBeInTheDocument();
+    expect(within(sixMeterCandidates).getByText("Правило без обмежень висоти")).toBeInTheDocument();
+    const sixMeterHistory = sixMeterZoneRow.querySelector(
+      '[data-slot="zone-last-placement-skip"]',
+    ) as HTMLElement;
+    expect(sixMeterHistory).toBeInTheDocument();
     expect(
-      within(outsideZoneRow).getByText("Зону пропущено (останнє розміщення)"),
+      within(sixMeterHistory).getByText("Дані останнього розміщення: зону пропущено"),
     ).toBeInTheDocument();
-    expect(within(outsideZoneRow).getByText(outsideReason)).toBeInTheDocument();
-    expect(within(outsideZoneRow).queryByText("Правило для висоти від 5 м")).not.toBeInTheDocument();
+    expect(within(sixMeterHistory).getByText(outsideReason)).toBeInTheDocument();
   });
 });
 
@@ -1030,13 +1041,17 @@ describe("RulesTable room-type filtering and grouping + DrawingDetail integratio
       await within(reloadedRow).findByText(PRELIMINARY_ZONE_SELECTION_TEXT),
     ).toBeInTheDocument();
 
-    // 3. Remount with a placementReport containing skipped zone & remainder from last placement:
-    // both "Попередній відбір" and separate last-placement skip data are shown clearly.
+    // 3. Inverse reload scenario: last placement skipped the 6 m zone as out-of-contour (+ uncovered remainder),
+    // then the contour was FIXED back to 0..10 x 0..5 so the 6 m zone is now INSIDE, and the page was reloaded
+    // (unmount + fresh remount with GET returning the corrected contour + stale partial placementReport).
+    // Assert BOTH:
+    // - >= 5 m rule IS present among preliminary candidates for the room and for the corrected 6 m zone;
+    // - "Попередній відбір" stays visible and the previous skip remains ONLY in the historical section.
     secondMount.unmount();
 
     const outsideReason = "Зона виходить за межі приміщення. Скоригуйте її контур на плані.";
     const remainderReason = "Не вся площа приміщення покрита зонами висоти";
-    const partialReport = parsePlacementReport({
+    const stalePartialReport = parsePlacementReport({
       placement_status: "partial",
       skipped: [
         {
@@ -1058,26 +1073,45 @@ describe("RulesTable room-type filtering and grouping + DrawingDetail integratio
       ],
     });
 
+    const fixedContourWithStaleSkipReport: DrawingResultView = {
+      ...beforeContourEdit,
+      // Corrected contour now encompasses both 3 m (0..5) and 6 m (5..10) zones
+      rooms: [
+        {
+          ...beforeContourEdit.rooms[0],
+          area: 50,
+          polygon: [{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 10, y: 5 }, { x: 0, y: 5 }],
+        },
+      ],
+      placementReport: stalePartialReport,
+    };
+
     renderWithClient(
       <DrawingDetail
         id="dwg-reload"
         initialTab="rooms"
         api={{
-          getDrawing: vi.fn().mockResolvedValue({
-            ...afterContourEditReload,
-            placementReport: partialReport,
-          }),
+          getDrawing: vi.fn().mockResolvedValue(fixedContourWithStaleSkipReport),
           processDrawing: vi.fn(),
           placeDrawing: vi.fn(),
         }}
       />,
     );
 
-    const partialRow = (await screen.findByText("Зала")).closest("tr")!;
+    const fixedRow = (await screen.findByText("Зала")).closest("tr")!;
     expect(
-      await within(partialRow).findByText(PRELIMINARY_ZONE_SELECTION_TEXT),
+      await within(fixedRow).findByText(PRELIMINARY_ZONE_SELECTION_TEXT),
     ).toBeInTheDocument();
-    const skipsBox = partialRow.querySelector(
+
+    // >= 5 m rule IS included among preliminary candidates on the room row (NOT filtered out by stale skip)
+    const fixedRoomCandidates = fixedRow.querySelector(
+      '[data-slot="room-applicable-rules"]',
+    ) as HTMLElement;
+    expect(within(fixedRoomCandidates).getByText("Правило для висоти від 5 м")).toBeInTheDocument();
+    expect(within(fixedRoomCandidates).getByText("Правило без обмежень висоти")).toBeInTheDocument();
+
+    // Historical skip & remainder appear strictly in the separate last-placement data box
+    const skipsBox = fixedRow.querySelector(
       '[data-slot="room-last-placement-skips"]',
     ) as HTMLElement;
     expect(skipsBox).toBeInTheDocument();
@@ -1088,13 +1122,27 @@ describe("RulesTable room-type filtering and grouping + DrawingDetail integratio
     expect(
       within(skipsBox).getByText(`Решта приміщення (пропущено): ${remainderReason}`),
     ).toBeInTheDocument();
-    expect(screen.queryByText("Правило для висоти від 5 м")).not.toBeInTheDocument();
 
-    const skippedZoneRow = screen.getByLabelText("Зона Зовні 6 м приміщення Зала");
+    // 3 m zone row has only the unrestricted rule
+    const threeMeterRow = screen.getByLabelText("Зона Всередині 3 м приміщення Зала");
+    expect(within(threeMeterRow).getByText("Правило без обмежень висоти")).toBeInTheDocument();
+    expect(within(threeMeterRow).queryByText("Правило для висоти від 5 м")).not.toBeInTheDocument();
+
+    // Corrected 6 m zone row has >= 5 m rule among its preliminary candidates AND keeps previous skip only in history
+    const correctedSixMeterRow = screen.getByLabelText("Зона Зовні 6 м приміщення Зала");
+    const zoneCandidates = correctedSixMeterRow.querySelector(
+      '[data-slot="zone-applicable-rules"]',
+    ) as HTMLElement;
+    expect(within(zoneCandidates).getByText("Правило для висоти від 5 м")).toBeInTheDocument();
+    expect(within(zoneCandidates).getByText("Правило без обмежень висоти")).toBeInTheDocument();
+    const zoneHistory = correctedSixMeterRow.querySelector(
+      '[data-slot="zone-last-placement-skip"]',
+    ) as HTMLElement;
+    expect(zoneHistory).toBeInTheDocument();
     expect(
-      within(skippedZoneRow).getByText("Зону пропущено (останнє розміщення)"),
+      within(zoneHistory).getByText("Дані останнього розміщення: зону пропущено"),
     ).toBeInTheDocument();
-    expect(within(skippedZoneRow).getByText(outsideReason)).toBeInTheDocument();
+    expect(within(zoneHistory).getByText(outsideReason)).toBeInTheDocument();
 
     // Restore default empty zones mock for subsequent tests
     vi.mocked(planFeaturesApi.zones).mockResolvedValue([]);
