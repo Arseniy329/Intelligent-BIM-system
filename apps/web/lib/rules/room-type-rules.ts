@@ -230,10 +230,10 @@ export interface ZoneRulesEntry {
 
 export interface ZonedRoomResolutionOptions {
   /**
-   * True only when backend placement/geometry verification results are present for
-   * these zones. When false/omitted, the result is explicitly flagged `isPreliminary`
-   * so the UI labels it as a preliminary selection by type and zone height rather
-   * than a verified placement summary.
+   * True only when the backend explicitly attests that geometry verification matches
+   * the current room/zone polygons. Until the API exposes a server-side freshness
+   * indicator, UI callers leave this unset so `isPreliminary` stays true and the
+   * list is always captioned «Попередній відбір за типом і висотою зони».
    */
   geometryVerifiedByBackend?: boolean;
   /**

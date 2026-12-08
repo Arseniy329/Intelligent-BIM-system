@@ -22,7 +22,8 @@ import {
   resolveRulesForRoom,
   resolveRulesForZonedRoom,
 } from "@/lib/rules/room-type-rules";
-import { parsePlacementReport } from "@/lib/drawing/drawing-api";
+import { parsePlacementReport, type DrawingResultView } from "@/lib/drawing/drawing-api";
+import { planFeaturesApi } from "@/lib/drawing/plan-features-api";
 import { RoomsTable } from "@/components/rooms/rooms-table";
 import { RoomEditForm } from "@/components/rooms/room-edit-form";
 import { RulesTable } from "@/components/rules/rules-table";
@@ -712,17 +713,26 @@ describe("RoomsTable & RoomEditForm room-type rule visibility and mandatory type
       </QueryClientProvider>,
     );
 
-    const verifiedParent = screen.getByText("302 · Зала після редагування").closest("tr")!;
-    // Preliminary notice is cleared once backend geometry verification is available
+    const parentWithReport = screen.getByText("302 · Зала після редагування").closest("tr")!;
+    // Preliminary notice ALWAYS remains visible (GET does not attest report freshness against current geometry)
     expect(
-      within(verifiedParent).queryByText(PRELIMINARY_ZONE_SELECTION_TEXT),
-    ).not.toBeInTheDocument();
-    // >= 5 m rule MUST NOT be shown as applicable for the room or any zone row
+      within(parentWithReport).getByText(PRELIMINARY_ZONE_SELECTION_TEXT),
+    ).toBeInTheDocument();
+    // >= 5 m rule MUST NOT be shown as applicable for the room or any zone row when 6 m zone was skipped
     expect(screen.queryByText("Правило для висоти від 5 м")).not.toBeInTheDocument();
-    expect(within(verifiedParent).getByText("Правило без обмежень висоти")).toBeInTheDocument();
-    expect(within(verifiedParent).getByText("Пропущено зон при розміщенні: 1")).toBeInTheDocument();
+    expect(within(parentWithReport).getByText("Правило без обмежень висоти")).toBeInTheDocument();
+
+    // Skips from the report are isolated in a separate "last placement data" section
+    const lastPlacementSkips = parentWithReport.querySelector(
+      '[data-slot="room-last-placement-skips"]',
+    ) as HTMLElement;
+    expect(lastPlacementSkips).toBeInTheDocument();
+    expect(within(lastPlacementSkips).getByText("Дані останнього розміщення:")).toBeInTheDocument();
     expect(
-      within(verifiedParent).getByText(`Решта приміщення (пропущено): ${remainderReason}`),
+      within(lastPlacementSkips).getByText("Пропущено зон при останньому розміщенні: 1"),
+    ).toBeInTheDocument();
+    expect(
+      within(lastPlacementSkips).getByText(`Решта приміщення (пропущено): ${remainderReason}`),
     ).toBeInTheDocument();
 
     // Inside 3 m zone keeps unrestricted rule
@@ -730,29 +740,13 @@ describe("RoomsTable & RoomEditForm room-type rule visibility and mandatory type
     expect(within(insideZoneRow).getByText("Правило без обмежень висоти")).toBeInTheDocument();
     expect(within(insideZoneRow).queryByText("Правило для висоти від 5 м")).not.toBeInTheDocument();
 
-    // Outside 6 m zone is explicitly marked skipped with backend reason (never renders >= 5 m as applicable)
+    // Outside 6 m zone is explicitly marked as skipped in last placement (never renders >= 5 m as applicable)
     const outsideZoneRow = screen.getByLabelText("Зона Зовні 6 м приміщення Зала після редагування");
-    expect(within(outsideZoneRow).getByText("Зону пропущено")).toBeInTheDocument();
+    expect(
+      within(outsideZoneRow).getByText("Зону пропущено (останнє розміщення)"),
+    ).toBeInTheDocument();
     expect(within(outsideZoneRow).getByText(outsideReason)).toBeInTheDocument();
     expect(within(outsideZoneRow).queryByText("Правило для висоти від 5 м")).not.toBeInTheDocument();
-
-    // 3. When unsaved contour/plan changes exist, geometry verification is no longer current -> preliminary label returns
-    const unsavedClient = new QueryClient({
-      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-    });
-    rerender(
-      <QueryClientProvider client={unsavedClient}>
-        <RoomsTable
-          rooms={[editedRoom]}
-          roomTypes={DEFAULT_ROOM_TYPES}
-          rules={testRules}
-          placementReport={backendReport}
-          hasUnsavedChanges
-        />
-      </QueryClientProvider>,
-    );
-    const unsavedParent = screen.getByText("302 · Зала після редагування").closest("tr")!;
-    expect(within(unsavedParent).getByText(PRELIMINARY_ZONE_SELECTION_TEXT)).toBeInTheDocument();
   });
 });
 
@@ -895,5 +889,214 @@ describe("RulesTable room-type filtering and grouping + DrawingDetail integratio
     expect(
       screen.getByText("Вимоги до оповіщувачів у спальних приміщеннях"),
     ).toBeInTheDocument();
+  });
+
+  it("keeps 'Попередній відбір' visible after contour edit and full DrawingDetail remount with stale placementReport from GET", async () => {
+    const ruleFrom5m: Rule = {
+      id: "r-from-5m",
+      rule: "Правило для висоти від 5 м",
+      value: "7 м",
+      room_type: null,
+      room_height_min: 5,
+      room_height_max: null,
+      document: "ДБН В.2.5-56:2014",
+      clause: "Додаток Б",
+      link: null,
+      status: "verified",
+      checked_at: "2026-12-04T10:00:00Z",
+    };
+    const unrestrictedRule: Rule = {
+      id: "r-unrestricted",
+      rule: "Правило без обмежень висоти",
+      value: "65 дБА",
+      room_type: null,
+      room_height_min: null,
+      room_height_max: null,
+      document: "ДСТУ EN 54-14:2021",
+      clause: "6.7.2",
+      link: null,
+      status: "verified",
+      checked_at: "2026-12-04T10:00:00Z",
+    };
+
+    vi.mocked(fetchRules).mockResolvedValue([ruleFrom5m, unrestrictedRule]);
+    vi.mocked(planFeaturesApi.zones).mockResolvedValue([
+      {
+        id: "z-3m",
+        roomId: "room-hall",
+        drawingId: "dwg-reload",
+        name: "Всередині 3 м",
+        height: 3,
+        area: 25,
+        polygon: [{ x: 0, y: 0 }, { x: 5, y: 0 }, { x: 5, y: 5 }, { x: 0, y: 5 }],
+      },
+      {
+        id: "z-6m",
+        roomId: "room-hall",
+        drawingId: "dwg-reload",
+        name: "Зовні 6 м",
+        height: 6,
+        area: 25,
+        polygon: [{ x: 5, y: 0 }, { x: 10, y: 0 }, { x: 10, y: 5 }, { x: 5, y: 5 }],
+      },
+    ]);
+
+    const stalePlacementReport = parsePlacementReport({
+      placement_status: "complete",
+      skipped: [],
+    });
+
+    const beforeContourEdit: DrawingResultView = {
+      drawing: {
+        id: "dwg-reload",
+        ownerId: "user-1",
+        originalFileName: "zoned-hall.dxf",
+        storagePath: "drawings/zoned-hall.dxf",
+        resolvedUnits: "m",
+        status: "processed",
+        errorMessage: null,
+        createdAt: "2026-12-08T10:00:00Z",
+      },
+      rooms: [
+        {
+          id: "room-hall",
+          drawingId: "dwg-reload",
+          name: "Зала",
+          type: "hall",
+          height: null,
+          area: 50,
+          polygon: [{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 10, y: 5 }, { x: 0, y: 5 }],
+          source: "auto",
+          confirmed: true,
+        },
+      ],
+      devices: [],
+      sourceDownloadUrl: "https://example.test/source.dxf",
+      sourceDownloadUrlExpiresAt: "2099-01-01T00:00:00Z",
+      downloadUrl: "https://example.test/result.dxf",
+      downloadUrlExpiresAt: "2099-01-01T00:00:00Z",
+      placementReport: stalePlacementReport,
+    };
+
+    // 1. Initial mount after placement on the original contour (both 3 m and 6 m inside)
+    const firstMount = renderWithClient(
+      <DrawingDetail
+        id="dwg-reload"
+        initialTab="rooms"
+        api={{
+          getDrawing: vi.fn().mockResolvedValue(beforeContourEdit),
+          processDrawing: vi.fn(),
+          placeDrawing: vi.fn(),
+        }}
+      />,
+    );
+
+    const initialRow = (await screen.findByText("Зала")).closest("tr")!;
+    expect(
+      await within(initialRow).findByText(PRELIMINARY_ZONE_SELECTION_TEXT),
+    ).toBeInTheDocument();
+
+    // 2. Simulate contour PATCH (shrunk to 0..5 x 0..5 so 6 m zone is now outside) + full page reload:
+    // unmount and remount DrawingDetail fresh with GET returning new room geometry + old placementReport.
+    firstMount.unmount();
+
+    const afterContourEditReload: DrawingResultView = {
+      ...beforeContourEdit,
+      rooms: [
+        {
+          ...beforeContourEdit.rooms[0],
+          area: 25,
+          polygon: [{ x: 0, y: 0 }, { x: 5, y: 0 }, { x: 5, y: 5 }, { x: 0, y: 5 }],
+        },
+      ],
+      placementReport: stalePlacementReport,
+    };
+
+    const secondMount = renderWithClient(
+      <DrawingDetail
+        id="dwg-reload"
+        initialTab="rooms"
+        api={{
+          getDrawing: vi.fn().mockResolvedValue(afterContourEditReload),
+          processDrawing: vi.fn(),
+          placeDrawing: vi.fn(),
+        }}
+      />,
+    );
+
+    const reloadedRow = (await screen.findByText("Зала")).closest("tr")!;
+    // Even after reload with stale placementReport from GET, "Попередній відбір" MUST remain visible
+    expect(
+      await within(reloadedRow).findByText(PRELIMINARY_ZONE_SELECTION_TEXT),
+    ).toBeInTheDocument();
+
+    // 3. Remount with a placementReport containing skipped zone & remainder from last placement:
+    // both "Попередній відбір" and separate last-placement skip data are shown clearly.
+    secondMount.unmount();
+
+    const outsideReason = "Зона виходить за межі приміщення. Скоригуйте її контур на плані.";
+    const remainderReason = "Не вся площа приміщення покрита зонами висоти";
+    const partialReport = parsePlacementReport({
+      placement_status: "partial",
+      skipped: [
+        {
+          room_id: "room-hall",
+          zone_id: "z-6m",
+          name: "Зала",
+          zone_name: "Зовні 6 м",
+          scope: "zone",
+          reason: outsideReason,
+        },
+        {
+          room_id: "room-hall",
+          zone_id: null,
+          name: "Зала",
+          zone_name: "Решта приміщення",
+          scope: "remainder",
+          reason: remainderReason,
+        },
+      ],
+    });
+
+    renderWithClient(
+      <DrawingDetail
+        id="dwg-reload"
+        initialTab="rooms"
+        api={{
+          getDrawing: vi.fn().mockResolvedValue({
+            ...afterContourEditReload,
+            placementReport: partialReport,
+          }),
+          processDrawing: vi.fn(),
+          placeDrawing: vi.fn(),
+        }}
+      />,
+    );
+
+    const partialRow = (await screen.findByText("Зала")).closest("tr")!;
+    expect(
+      await within(partialRow).findByText(PRELIMINARY_ZONE_SELECTION_TEXT),
+    ).toBeInTheDocument();
+    const skipsBox = partialRow.querySelector(
+      '[data-slot="room-last-placement-skips"]',
+    ) as HTMLElement;
+    expect(skipsBox).toBeInTheDocument();
+    expect(within(skipsBox).getByText("Дані останнього розміщення:")).toBeInTheDocument();
+    expect(
+      within(skipsBox).getByText("Пропущено зон при останньому розміщенні: 1"),
+    ).toBeInTheDocument();
+    expect(
+      within(skipsBox).getByText(`Решта приміщення (пропущено): ${remainderReason}`),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Правило для висоти від 5 м")).not.toBeInTheDocument();
+
+    const skippedZoneRow = screen.getByLabelText("Зона Зовні 6 м приміщення Зала");
+    expect(
+      within(skippedZoneRow).getByText("Зону пропущено (останнє розміщення)"),
+    ).toBeInTheDocument();
+    expect(within(skippedZoneRow).getByText(outsideReason)).toBeInTheDocument();
+
+    // Restore default empty zones mock for subsequent tests
+    vi.mocked(planFeaturesApi.zones).mockResolvedValue([]);
   });
 });

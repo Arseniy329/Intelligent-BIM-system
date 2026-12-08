@@ -231,20 +231,28 @@ function RuleResolutionSummary({
         </div>
       )}
 
-      {skippedZonesCount > 0 && (
-        <p data-slot="room-skipped-zones-notice" className="text-[11px] text-amber-800">
-          Пропущено зон при розміщенні: {skippedZonesCount}
-        </p>
-      )}
-
-      {uncoveredRemainderReason && (
-        <p
-          data-slot="room-uncovered-remainder"
-          className="text-[11px] text-amber-800"
-          title="Непокрита зонами частина приміщення є окремою пропущеною ціллю без підтвердженої висоти."
+      {(skippedZonesCount > 0 || uncoveredRemainderReason) && (
+        <div
+          data-slot="room-last-placement-skips"
+          className="space-y-0.5 rounded border border-amber-200 bg-amber-50/70 px-1.5 py-1 text-[11px] text-amber-900"
         >
-          Решта приміщення (пропущено): {uncoveredRemainderReason}
-        </p>
+          <span className="block text-[10px] font-semibold text-amber-900">
+            Дані останнього розміщення:
+          </span>
+          {skippedZonesCount > 0 && (
+            <p data-slot="room-skipped-zones-notice">
+              Пропущено зон при останньому розміщенні: {skippedZonesCount}
+            </p>
+          )}
+          {uncoveredRemainderReason && (
+            <p
+              data-slot="room-uncovered-remainder"
+              title="Непокрита зонами частина приміщення є окремою пропущеною ціллю без підтвердженої висоти."
+            >
+              Решта приміщення (пропущено): {uncoveredRemainderReason}
+            </p>
+          )}
+        </div>
       )}
 
       {onViewRulesForType && hasRules && (
@@ -443,7 +451,9 @@ export function RoomsTable({
   const blockingReasons = getRoomBlockingReasons(rooms, hasUnsavedChanges, zonedRoomIds);
   const hasBlocking = !isEmptyError && blockingReasons.length > 0;
 
-  // Backend geometry/skip outcomes from the latest placement report (never re-computed in UI).
+  // Skip outcomes from the last placement report (shown separately as historical
+  // last-placement data; because GET does not expose whether placementReport still
+  // matches edited room geometry, zoned rule lists are always labeled preliminary).
   const skippedZoneReasons = new Map<string, string>();
   const uncoveredRemainderByRoom = new Map<string, string>();
   for (const target of placementReport?.skippedTargets ?? []) {
@@ -453,9 +463,6 @@ export function RoomsTable({
       uncoveredRemainderByRoom.set(target.roomId, target.reason);
     }
   }
-  const geometryVerifiedByBackend = Boolean(
-    placementReport?.placementStatus && !hasUnsavedChanges && !zoneEditor?.blocked
-  );
 
   const handleRoomClick = (room: Room) => {
     if (zoneEditor?.blocked) return;
@@ -639,7 +646,6 @@ export function RoomsTable({
                             allRoomZones,
                             catalog,
                             {
-                              geometryVerifiedByBackend,
                               skippedZoneReasons,
                               uncoveredRemainderReason: room.id
                                 ? (uncoveredRemainderByRoom.get(room.id) ?? null)
@@ -831,7 +837,7 @@ export function RoomsTable({
                         ) : zoneSkipReason ? (
                           <div data-slot="zone-rules-skipped" className="space-y-0.5 text-xs">
                             <span className="inline-flex items-center rounded border border-amber-200 bg-amber-50 px-1.5 py-0.25 text-[10px] font-medium text-amber-800">
-                              Зону пропущено
+                              Зону пропущено (останнє розміщення)
                             </span>
                             <p className="text-[11px] text-slate-600">{zoneSkipReason}</p>
                           </div>
@@ -906,7 +912,7 @@ export function RoomsTable({
                           ) : zoneSkipReason ? (
                             <div data-slot="zone-rules-skipped" className="space-y-0.5 text-xs">
                               <span className="inline-flex items-center rounded border border-amber-200 bg-amber-50 px-1.5 py-0.25 text-[10px] font-medium text-amber-800">
-                                Зону пропущено
+                                Зону пропущено (останнє розміщення)
                               </span>
                               <p className="text-[11px] text-slate-600">{zoneSkipReason}</p>
                             </div>
