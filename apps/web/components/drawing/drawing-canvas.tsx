@@ -6,6 +6,7 @@ import { LOAD_PHASE_LABELS, logDrawingLoadTimings, measureDrawingLoad, type Draw
 import type { DrawingViewerProps } from "./drawing-viewer";
 import { DrawingToolbar } from "./drawing-toolbar";
 import { PlanEditOverlay } from "./plan-edit-overlay";
+import { getRoomTypeName } from "@/lib/rooms/room-types-api";
 import { DrawingOverlay } from "./drawing-overlay";
 import { FindingsOverlay } from "./findings-overlay";
 import { DeviceLegend } from "./device-legend";
@@ -18,7 +19,7 @@ type LoadState =
   | { status: "error"; message: string; timings?: DrawingLoadTimings };
 
 export default function DrawingCanvas({
-  url, onReady, onRetry, retryPending = false, rooms, devices, initialRoomLabelsVisible = true,
+  url, onReady, onRetry, retryPending = false, rooms, roomTypes, devices, initialRoomLabelsVisible = true,
   selectedRoomId, editor, onSelectRoom, onSelectDevice, zones, exits, rules, layers, mode, onModeChange, workPanel,
   findings, selectedFindingId, onSelectFinding,
 }: DrawingViewerProps & { onRetry: () => void }) {
@@ -130,7 +131,7 @@ export default function DrawingCanvas({
         {state.status === "ready" && (rooms?.length || devices?.length || zones?.length || exits?.length) ? (
           <DrawingOverlay controller={state.controller}
             zones={zones?.filter(zone => editor?.draft?.kind !== "zone" || editor.draft.id !== zone.id)} exits={exits}
-            rules={rules}
+            rules={rules} roomTypes={roomTypes}
             selectedDeviceId={mode === "devices" ? editor?.selectedDeviceId : null}
             rooms={rooms?.filter(room => editor?.draft?.kind !== "room" || editor.draft.id !== room.id)}
             devices={devices?.filter(device => (editor?.draft?.kind !== "device" || editor.draft.id !== device.id) &&
@@ -157,7 +158,7 @@ export default function DrawingCanvas({
         <ul className={styles.roomSummary} aria-label="Назви та площі приміщень">
           {rooms.map((room) => <li key={room.id}>
             <span>{room.name?.trim() || "Приміщення без назви"}</span>
-            {" · "}{Number.isFinite(room.area) && room.area >= 0
+            {" · "}{getRoomTypeName(room.type, roomTypes) ?? "Недостатньо даних"}{" · "}{Number.isFinite(room.area) && room.area >= 0
               ? `${new Intl.NumberFormat("uk-UA", { maximumFractionDigits: 2 }).format(room.area)} м²` : "Площу не визначено"}
           </li>)}
         </ul>

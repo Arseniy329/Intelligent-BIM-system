@@ -1,10 +1,11 @@
 "use client";
 
-import type { Device, Room } from "@bim/contracts";
+import type { Device, Room, RoomType } from "@bim/contracts";
 import { useEffect, useId, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { DrawingViewportController } from "@/lib/drawing/viewer-adapter";
 import { observeOverlayViewport, projectDevice, projectRoom, roomLabelPlacement } from "@/lib/drawing/overlay-geometry";
 import { PLAN_MARKER_LAYOUT } from "@/lib/drawing/marker-layout";
+import { getRoomTypeName } from "@/lib/rooms/room-types-api";
 import tokens from "../../../../tokens.json";
 import { deviceLabel, DeviceSymbol } from "./device-symbol";
 import type { Rule } from "@/lib/api/rules";
@@ -13,6 +14,7 @@ import styles from "./drawing-viewer.module.css";
 import type { RoomZone, PlanExit } from "@/lib/drawing/plan-features-api";
 import { isFinitePoint } from "@/lib/drawing/overlay-geometry";
 
+const NO_ZONES: RoomZone[] = [];
 const NO_ROOMS: Room[] = [];
 const NO_DEVICES: Device[] = [];
 const areaFormat = new Intl.NumberFormat("uk-UA", { maximumFractionDigits: 2 });
@@ -54,6 +56,7 @@ type Props = {
   onSelectDevice?: (id: string) => void;
   controller: DrawingViewportController;
   rooms?: Room[];
+  roomTypes?: RoomType[];
   devices?: Device[];
   showRooms: boolean;
   showDevices: boolean;
@@ -64,13 +67,13 @@ type Props = {
 
 export function DrawingOverlay({
   controller,
-  rooms = NO_ROOMS,
+  rooms = NO_ROOMS, roomTypes,
   devices = NO_DEVICES,
   showRooms,
   showDevices,
   showRoomLabels = true,
   selectedRoomId, selectedDeviceId, onSelectRoom, onSelectDevice,
-  zones = [], exits = [],
+  zones = NO_ZONES, exits = [],
   rules = [],
 }: Props) {
   const rootRef = useRef<HTMLDivElement>(null);
@@ -86,6 +89,10 @@ export function DrawingOverlay({
   }), [controller]);
 
   // Geometry depends only on data and the camera. Visibility only controls rendering.
+  const projectedZones = useMemo(() => zones.filter(zone => zone.polygon.length >= 3 && zone.polygon.every(isFinitePoint)).flatMap(zone => {
+    const points = zone.polygon.map(point => controller.worldToScreen(point));
+    return points.every(isFinitePoint) ? [{ zone, points, label: roomLabelPlacement(points, viewport) }] : [];
+  }), [zones, controller, viewport]);
   const projectedRooms = useMemo(() => {
     return rooms.flatMap((room) => {
       const points = projectRoom(room, controller);
@@ -96,13 +103,13 @@ export function DrawingOverlay({
               points,
               label:
                 viewport.width && viewport.height
-                  ? roomLabelPlacement(points, viewport)
+                  ? roomLabelPlacement(points, viewport, 56, projectedZones.flatMap(({ zone, label }) => zone.roomId === room.id && label ? [label.y] : []))
                   : undefined,
             },
           ]
         : [];
     });
-  }, [controller, rooms, viewport]);
+  }, [controller, rooms, viewport, projectedZones]);
 
   const projectedDevices = useMemo(() => {
     return devices.flatMap((device) => {
@@ -155,15 +162,13 @@ export function DrawingOverlay({
               points={points.map(({ x, y }) => `${x},${y}`).join(" ")}
               vectorEffect="non-scaling-stroke"
             >
-              <title>{room.name?.trim() || "Приміщення без назви"}</title>
+              <title>{room.name?.trim() || "Приміщення без назви"} · {getRoomTypeName(room.type, roomTypes) ?? "Недостатньо даних"}</title>
             </polygon>
           );
         })}
       </svg>
       <svg className={styles.roomPolygons} aria-label="Зони різної висоти та виходи">
-        {showRooms && zones.filter(zone => zone.polygon.length >= 3 && zone.polygon.every(isFinitePoint)).map((zone, index) => {
-          const points = zone.polygon.map(point => controller.worldToScreen(point));
-          const label = roomLabelPlacement(points, viewport);
+        {showRooms && projectedZones.map(({ zone, points, label }, index) => {
           return <g key={zone.id} data-zone-id={zone.id}>
             <polygon points={points.map(p => `${p.x},${p.y}`).join(" ")} style={{ fill: "none", stroke: "var(--viewer-focus)", strokeDasharray: "6 3", strokeWidth: 2 }} vectorEffect="non-scaling-stroke">
               <title>{zone.name || `Зона ${index + 1}`} · {zone.height == null ? "Висоту не вказано" : `${zone.height} м`}</title>
@@ -183,10 +188,11 @@ export function DrawingOverlay({
           </g>;
         })}
       </svg>
-      {showRoomLabels && projected.rooms.map(({ room, label }) => label && !zones.some(zone => zone.roomId === room.id) && (
+      {showRoomLabels && projected.rooms.map(({ room, label }) => label && (
         <div key={room.id} data-room-label={room.id} className={styles.roomLabel}
           style={{ left: label.x, top: label.y, width: label.width, height: label.height }}>
           <span>{room.name?.trim() || "Приміщення без назви"}</span>
+          <span>{getRoomTypeName(room.type, roomTypes) ?? "Недостатньо даних"}</span>
           <span>{Number.isFinite(room.area) && room.area >= 0 ? `${areaFormat.format(room.area)} м²` : "Площу не визначено"}</span>
         </div>
       ))}

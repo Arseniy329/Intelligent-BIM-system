@@ -147,6 +147,15 @@ describe("BIM-60 overlay", () => {
     expect(label.y + label.height / 2 < 60 || label.y - label.height / 2 > 65 || label.x + label.width / 2 < 40).toBe(true);
   });
 
+  it("reserves the existing zone name and height when fitting the three-line room label", () => {
+    const polygon = [{ x: 0, y: 0 }, { x: 300, y: 0 }, { x: 300, y: 300 }, { x: 0, y: 300 }];
+    const viewport = { width: 300, height: 300 };
+    const zone = roomLabelPlacement(polygon, viewport)!;
+    const room = roomLabelPlacement(polygon, viewport, 56, [zone.y])!;
+    expect(Math.abs(zone.y - room.y)).toBeGreaterThan((zone.height + room.height) / 2);
+    expect(roomLabelPlacement(polygon, { width: 300, height: 80 }, 56, [40])).toBeNull();
+  });
+
   it("omits labels without readable room space and fits partially visible rooms", () => {
     expect(roomLabelPlacement([{ x: 0, y: 0 }, { x: 60, y: 0 }, { x: 60, y: 30 }, { x: 0, y: 30 }], { width: 300, height: 300 })).toBeNull();
     const label = roomLabelPlacement([{ x: -100, y: -100 }, { x: 300, y: -100 }, { x: 300, y: 300 }, { x: -100, y: 300 }], { width: 160, height: 120 })!;

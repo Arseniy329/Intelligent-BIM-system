@@ -40,18 +40,20 @@ function interiorSpans(points: readonly DrawingPoint[], y: number): Interval[] {
  * ends and either side of each vertex covers the whole band, including concave notches.
  * Text stays at a readable CSS size; small rooms fall back to the full summary below.
  */
-export function roomLabelPlacement(points: readonly DrawingPoint[], size: OverlaySize) {
+export function roomLabelPlacement(points: readonly DrawingPoint[], size: OverlaySize, height = ROOM_LABEL_HEIGHT, occupiedRows: readonly number[] = []) {
   if (points.length < 3 || !points.every(isFinitePoint)) return null;
   const bounds = points.reduce((range, point) => ({ min: Math.min(range.min, point.y), max: Math.max(range.max, point.y) }), { min: Infinity, max: -Infinity });
-  const halfHeight = ROOM_LABEL_HEIGHT / 2;
+  const halfHeight = height / 2;
   const minY = bounds.min + 4 + halfHeight;
   const maxY = bounds.max - 4 - halfHeight;
-  if (maxY <= minY || size.width <= 16 || size.height < ROOM_LABEL_HEIGHT + 16) return null;
+  if (maxY <= minY || size.width <= 16 || size.height < height + 16) return null;
   let best: { x: number; y: number; width: number; height: number } | null = null;
   for (const fraction of [0.5, 0.25, 0.75, 0, 1]) {
     // Prefer the room anchor; constrain it only when its text box would leave the viewport.
     const y = Math.max(8 + halfHeight, Math.min(size.height - 8 - halfHeight, minY + (maxY - minY) * fraction));
     if (y < minY || y > maxY) continue;
+    // A zone name and its height occupy two lines centred on the same anchor.
+    if (occupiedRows.some(row => Math.abs(row - y) < halfHeight + ROOM_LABEL_HEIGHT / 2 + 4)) continue;
     const top = y - halfHeight - 4, bottom = y + halfHeight + 4;
     const levels = [top, bottom];
     for (const point of points) {
@@ -70,7 +72,7 @@ export function roomLabelPlacement(points: readonly DrawingPoint[], size: Overla
       const visibleLeft = Math.max(8, left), visibleRight = Math.min(size.width - 8, right);
       const width = Math.min(180, visibleRight - visibleLeft);
       const x = Math.max(visibleLeft + width / 2, Math.min(visibleRight - width / 2, (left + right) / 2));
-      if (width >= 80 && (!best || width > best.width)) best = { x, y, width, height: ROOM_LABEL_HEIGHT };
+      if (width >= 80 && (!best || width > best.width)) best = { x, y, width, height };
     }
   }
   return best;

@@ -1,15 +1,19 @@
 "use client";
 
-import type { Device, Room } from "@bim/contracts";
+import type { Device, Room, RoomType } from "@bim/contracts";
 import type { PlanEditor } from "@/lib/drawing/use-plan-editor";
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { DEVICE_LABELS } from "./device-symbol";
 import type { Rule } from "@/lib/api/rules";
+import { getRoomTypeName } from "@/lib/rooms/room-types-api";
 import { DeviceRuleDetails } from "./device-rule-details";
 import styles from "./drawing-workspace.module.css";
 
 type EditorProps = {
   rules?: Rule[];
+  roomTypes?: RoomType[];
+  rulesLoading?: boolean;
+  rulesError?: boolean;
   editor: PlanEditor; rooms: Room[]; devices: Device[]; selectedRoomId: string | null;
   selectRoom: (id: string | null) => void; devicesEditable: boolean; disabled: boolean;
   mode?: "rooms" | "devices"; onTable?: () => void;
@@ -50,9 +54,10 @@ export function PlanWorkPanel({ editor: e, rooms, devices, selectedRoomId, selec
   </fieldset>;
 }
 
-export function PlanEditorPanel({ editor: e, rooms, devices, selectedRoomId, devicesEditable, disabled, mode = "rooms", onTable, rules }: EditorProps) {
+export function PlanEditorPanel({ editor: e, rooms, devices, selectedRoomId, devicesEditable, disabled, mode = "rooms", onTable, rules, rulesLoading, rulesError, roomTypes }: EditorProps) {
   const room = rooms.find(item => item.id === selectedRoomId);
   const device = devices.find(item => item.id === e.selectedDeviceId);
+  const deviceRoom = device && rooms.find(item => item.id === device.roomId);
   const draft = e.draft;
   const blocked = disabled || e.blocked;
   const selected = mode === "rooms" ? room : device;
@@ -67,6 +72,7 @@ export function PlanEditorPanel({ editor: e, rooms, devices, selectedRoomId, dev
       </div>}
       {!draft && mode === "rooms" && room && <>
         <h4>{room.name || "Приміщення без назви"}</h4>
+        <p>{getRoomTypeName(room.type, roomTypes) ?? "Недостатньо даних"}</p>
         <p className={styles.secondary}>{room.confirmed ? "Підтверджено" : "Не підтверджено"} · {room.source === "manual" ? "Вручну" : "Автоматично"}</p>
         <p>{room.area.toLocaleString("uk-UA")} м²{room.height != null ? ` · ${room.height.toLocaleString("uk-UA", { minimumFractionDigits: 2 })} м` : ""}</p>
         <button className={styles.primary} disabled={blocked || room.confirmed} onClick={() => e.confirm(room.id)}>Підтвердити кімнату</button>
@@ -76,12 +82,13 @@ export function PlanEditorPanel({ editor: e, rooms, devices, selectedRoomId, dev
       </>}
       {!draft && mode === "devices" && device && <>
         <h4>{DEVICE_LABELS[device.type] ?? "Невідомий тип приладу"}</h4>
-        <p>{rooms.find(item => item.id === device.roomId)?.name || "Приміщення не визначено"}</p>
+        <p>{deviceRoom ? deviceRoom.name?.trim() || "Приміщення без назви" : "Приміщення не визначено"}</p>
+        {deviceRoom && <p>Поточний тип приміщення · {getRoomTypeName(deviceRoom.type, roomTypes) ?? "Недостатньо даних"}</p>}
         <p className={styles.success}>✓ Збережене положення</p>
         <button className={styles.primary} disabled={blocked || !devicesEditable} aria-label="Перемістити прилад" onClick={() => e.beginDevice(device)}>Перемістити</button>
         <button className={styles.danger} disabled={blocked || !devicesEditable} aria-label="Видалити прилад" onClick={() => e.requestDelete("device", device.id)}>Видалити</button>
         <small>Перетягування: миша або стрілки</small>
-        <DeviceRuleDetails device={device} rules={rules} blocked={blocked} />
+        <DeviceRuleDetails device={device} rules={rules} roomTypes={roomTypes} loading={rulesLoading} error={rulesError} blocked={blocked} />
       </>}
       {draft?.kind === "room" && <>
         <h4>{draft.id ? room?.name : "Нове приміщення"}</h4>
