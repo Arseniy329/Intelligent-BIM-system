@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  ADMIN_USERS_API_PATH,
   adminUsersApi,
   createAdminUser,
   getAdminErrorMessage,
@@ -106,7 +105,7 @@ describe("Admin Users API Client (BIM-58 / BIM-66)", () => {
   });
 
   describe("getAdminUsers", () => {
-    it("calls GET /api/admin/users with authorization and returns normalized users", async () => {
+    it("calls GET /api/v1/users with authorization and returns normalized users", async () => {
       const rawBackendList = [
         {
           id: "u1",
@@ -152,7 +151,7 @@ describe("Admin Users API Client (BIM-58 / BIM-66)", () => {
 
       expect(fetchMock).toHaveBeenCalledTimes(1);
       const [url, init] = fetchMock.mock.calls[0];
-      expect(url.toString()).toBe(`https://api.example${ADMIN_USERS_API_PATH}`);
+      expect(url.toString()).toBe("https://api.example/api/v1/users");
       expect(init.method).toBe("GET");
       expect(init.signal).toBe(controller.signal);
       expect(init.headers.get("Authorization")).toBe("Bearer mock-admin-token");
@@ -210,7 +209,7 @@ describe("Admin Users API Client (BIM-58 / BIM-66)", () => {
   });
 
   describe("createAdminUser", () => {
-    it("calls POST /api/admin/users with payload and returns normalized user", async () => {
+    it("calls POST /api/v1/users with payload and returns normalized user", async () => {
       const payload: CreateUserPayload = {
         email: "newuser@example.com",
         password: "SecretPassword123!",
@@ -222,30 +221,54 @@ describe("Admin Users API Client (BIM-58 / BIM-66)", () => {
         email: "newuser@example.com",
         role: "engineer",
         is_active: true,
-        created_at: "2026-10-31T15:00:00Z",
       };
 
       fetchMock.mockResolvedValue(
         new Response(JSON.stringify(backendResponse), {
-          status: 201,
+          status: 200,
           headers: { "Content-Type": "application/json" },
         }),
       );
 
       const result = await createAdminUser(payload);
-      expect(result).toEqual({
+      expect(result).toMatchObject({
         id: "new_id_1",
         email: "newuser@example.com",
         role: "engineer",
         isActive: true,
-        createdAt: "2026-10-31T15:00:00Z",
       });
 
       const [url, init] = fetchMock.mock.calls[0];
-      expect(url.toString()).toBe(`https://api.example${ADMIN_USERS_API_PATH}`);
+      expect(url.toString()).toBe("https://api.example/api/v1/users");
       expect(init.method).toBe("POST");
       expect(init.headers.get("Content-Type")).toBe("application/json");
       expect(JSON.parse(init.body)).toEqual(payload);
+    });
+
+    it("surfaces 400 detail returned by FastAPI on POST /api/v1/users failure", async () => {
+      const payload: CreateUserPayload = {
+        email: "fastapi@example.com",
+        password: "SecretPassword123!",
+        role: "admin",
+      };
+
+      fetchMock.mockResolvedValue(
+        new Response(
+          JSON.stringify({ detail: "Failed to create user: email already registered" }),
+          { status: 400, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+
+      try {
+        await createAdminUser(payload);
+        expect.unreachable("Should have thrown ApiHttpError");
+      } catch (err) {
+        expect(err).toBeInstanceOf(ApiHttpError);
+        expect((err as ApiHttpError).statusCode).toBe(400);
+        expect(getAdminErrorMessage(err)).toBe(
+          "Failed to create user: email already registered",
+        );
+      }
     });
 
     it("handles 422 Unprocessable Entity with FastAPI detail array", async () => {
@@ -281,7 +304,7 @@ describe("Admin Users API Client (BIM-58 / BIM-66)", () => {
   });
 
   describe("updateAdminUser", () => {
-    it("calls PATCH /api/admin/users/:userId with payload", async () => {
+    it("calls PATCH /api/v1/users/:userId with payload", async () => {
       const payload: UpdateUserPayload = {
         role: "admin",
         isActive: false,
@@ -313,13 +336,13 @@ describe("Admin Users API Client (BIM-58 / BIM-66)", () => {
 
       const [url, init] = fetchMock.mock.calls[0];
       expect(url.toString()).toBe(
-        `https://api.example${ADMIN_USERS_API_PATH}/u_to_update`,
+        "https://api.example/api/v1/users/u_to_update",
       );
       expect(init.method).toBe("PATCH");
-      const parsedBody = JSON.parse(init.body);
-      expect(parsedBody.role).toBe("admin");
-      expect(parsedBody.is_active).toBe(false);
-      expect(parsedBody.isActive).toBe(false);
+      expect(JSON.parse(init.body)).toEqual({
+        role: "admin",
+        is_active: false,
+      });
     });
 
     it("encodes userId containing special characters", async () => {
@@ -339,7 +362,7 @@ describe("Admin Users API Client (BIM-58 / BIM-66)", () => {
       await updateAdminUser("user/with-slash", { isActive: true });
       const [url] = fetchMock.mock.calls[0];
       expect(url.toString()).toBe(
-        `https://api.example${ADMIN_USERS_API_PATH}/user%2Fwith-slash`,
+        "https://api.example/api/v1/users/user%2Fwith-slash",
       );
     });
   });
@@ -352,6 +375,7 @@ describe("Admin Users API Client (BIM-58 / BIM-66)", () => {
             id: "me_1",
             email: "me@bim.ua",
             role: "admin",
+            is_active: true,
           }),
           { status: 200, headers: { "Content-Type": "application/json" } },
         ),
@@ -460,6 +484,97 @@ describe("Admin Users API Client (BIM-58 / BIM-66)", () => {
     it("formats ApiConfigurationError", () => {
       const err = new ApiConfigurationError();
       expect(getAdminErrorMessage(err)).toBe("З’єднання з API не налаштовано.");
+    });
+  });
+
+  describe("NEXT_PUBLIC_API_URL /api/v1 prefix normalization", () => {
+    function stubSequentialUserResponses() {
+      fetchMock
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify([]), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          }),
+        )
+        .mockResolvedValueOnce(
+          new Response(
+            JSON.stringify({
+              id: "new_1",
+              email: "new@example.com",
+              role: "engineer",
+              is_active: true,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+        )
+        .mockResolvedValueOnce(
+          new Response(
+            JSON.stringify({
+              id: "u1",
+              email: "u1@example.com",
+              role: "admin",
+              is_active: true,
+              created_at: "2026-10-01T00:00:00Z",
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+        )
+        .mockResolvedValueOnce(
+          new Response(
+            JSON.stringify({
+              id: "me_1",
+              email: "me@bim.ua",
+              role: "admin",
+              is_active: true,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+        );
+    }
+
+    async function callAllEndpointsAndAssertSinglePrefix() {
+      await getAdminUsers();
+      await createAdminUser({
+        email: "new@example.com",
+        password: "SecretPassword123!",
+        role: "engineer",
+      });
+      await updateAdminUser("u1", { role: "admin" });
+      await getCurrentUser();
+
+      const requestedUrls = fetchMock.mock.calls.map(([calledUrl]) =>
+        calledUrl.toString(),
+      );
+      expect(requestedUrls).toEqual([
+        "https://api.example.com/api/v1/users",
+        "https://api.example.com/api/v1/users",
+        "https://api.example.com/api/v1/users/u1",
+        "https://api.example.com/api/v1/users/me",
+      ]);
+      for (const requestedUrl of requestedUrls) {
+        expect(new URL(requestedUrl).pathname.match(/\/api\/v1/g)).toHaveLength(1);
+      }
+    }
+
+    it("adds /api/v1 once when NEXT_PUBLIC_API_URL has no /api/v1 suffix", async () => {
+      for (const base of ["https://api.example.com", "https://api.example.com/"]) {
+        vi.stubEnv("NEXT_PUBLIC_API_URL", base);
+        fetchMock.mockReset();
+        stubSequentialUserResponses();
+        await callAllEndpointsAndAssertSinglePrefix();
+      }
+    });
+
+    it("keeps a single /api/v1 prefix when NEXT_PUBLIC_API_URL already includes /api/v1", async () => {
+      for (const base of [
+        "https://api.example.com/api/v1",
+        "https://api.example.com/api/v1/",
+      ]) {
+        vi.stubEnv("NEXT_PUBLIC_API_URL", base);
+        fetchMock.mockReset();
+        stubSequentialUserResponses();
+        await callAllEndpointsAndAssertSinglePrefix();
+      }
     });
   });
 });
