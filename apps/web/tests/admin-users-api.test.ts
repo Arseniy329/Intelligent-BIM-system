@@ -106,7 +106,7 @@ describe("Admin Users API Client (BIM-58 / BIM-66)", () => {
   });
 
   describe("getAdminUsers", () => {
-    it("calls GET /api/admin/users with authorization and returns normalized users", async () => {
+    it("calls GET /api/v1/users with authorization and returns normalized users", async () => {
       const rawBackendList = [
         {
           id: "u1",
@@ -152,7 +152,8 @@ describe("Admin Users API Client (BIM-58 / BIM-66)", () => {
 
       expect(fetchMock).toHaveBeenCalledTimes(1);
       const [url, init] = fetchMock.mock.calls[0];
-      expect(url.toString()).toBe(`https://api.example${ADMIN_USERS_API_PATH}`);
+      expect(ADMIN_USERS_API_PATH).toBe("/api/v1/users");
+      expect(url.toString()).toBe("https://api.example/api/v1/users");
       expect(init.method).toBe("GET");
       expect(init.signal).toBe(controller.signal);
       expect(init.headers.get("Authorization")).toBe("Bearer mock-admin-token");
@@ -210,7 +211,7 @@ describe("Admin Users API Client (BIM-58 / BIM-66)", () => {
   });
 
   describe("createAdminUser", () => {
-    it("calls POST /api/admin/users with payload and returns normalized user", async () => {
+    it("calls POST /api/v1/users with payload and returns normalized user", async () => {
       const payload: CreateUserPayload = {
         email: "newuser@example.com",
         password: "SecretPassword123!",
@@ -242,7 +243,7 @@ describe("Admin Users API Client (BIM-58 / BIM-66)", () => {
       });
 
       const [url, init] = fetchMock.mock.calls[0];
-      expect(url.toString()).toBe(`https://api.example${ADMIN_USERS_API_PATH}`);
+      expect(url.toString()).toBe("https://api.example/api/v1/users");
       expect(init.method).toBe("POST");
       expect(init.headers.get("Content-Type")).toBe("application/json");
       expect(JSON.parse(init.body)).toEqual(payload);
@@ -278,10 +279,55 @@ describe("Admin Users API Client (BIM-58 / BIM-66)", () => {
         );
       }
     });
+
+    it("normalizes backend POST /api/v1/users response when created_at is omitted and surfaces 400 detail", async () => {
+      const payload: CreateUserPayload = {
+        email: "fastapi@example.com",
+        password: "SecretPassword123!",
+        role: "admin",
+      };
+
+      fetchMock.mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            id: "fastapi_id",
+            email: "fastapi@example.com",
+            role: "admin",
+            is_active: true,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+
+      const created = await createAdminUser(payload);
+      expect(created.id).toBe("fastapi_id");
+      expect(created.email).toBe("fastapi@example.com");
+      expect(created.role).toBe("admin");
+      expect(created.isActive).toBe(true);
+      expect(Number.isNaN(Date.parse(created.createdAt))).toBe(false);
+
+      fetchMock.mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ detail: "Failed to create user: email already registered" }),
+          { status: 400, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+
+      try {
+        await createAdminUser(payload);
+        expect.unreachable("Should have thrown ApiHttpError");
+      } catch (err) {
+        expect(err).toBeInstanceOf(ApiHttpError);
+        expect((err as ApiHttpError).statusCode).toBe(400);
+        expect(getAdminErrorMessage(err)).toBe(
+          "Failed to create user: email already registered",
+        );
+      }
+    });
   });
 
   describe("updateAdminUser", () => {
-    it("calls PATCH /api/admin/users/:userId with payload", async () => {
+    it("calls PATCH /api/v1/users/:userId with payload", async () => {
       const payload: UpdateUserPayload = {
         role: "admin",
         isActive: false,
@@ -313,7 +359,7 @@ describe("Admin Users API Client (BIM-58 / BIM-66)", () => {
 
       const [url, init] = fetchMock.mock.calls[0];
       expect(url.toString()).toBe(
-        `https://api.example${ADMIN_USERS_API_PATH}/u_to_update`,
+        "https://api.example/api/v1/users/u_to_update",
       );
       expect(init.method).toBe("PATCH");
       const parsedBody = JSON.parse(init.body);
@@ -339,7 +385,7 @@ describe("Admin Users API Client (BIM-58 / BIM-66)", () => {
       await updateAdminUser("user/with-slash", { isActive: true });
       const [url] = fetchMock.mock.calls[0];
       expect(url.toString()).toBe(
-        `https://api.example${ADMIN_USERS_API_PATH}/user%2Fwith-slash`,
+        "https://api.example/api/v1/users/user%2Fwith-slash",
       );
     });
   });

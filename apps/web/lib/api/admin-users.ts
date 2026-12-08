@@ -13,7 +13,7 @@ import {
   ApiHttpError,
 } from "@/lib/api";
 
-export const ADMIN_USERS_API_PATH = "/api/admin/users";
+export const ADMIN_USERS_API_PATH = "/api/v1/users";
 export const USERS_ME_API_PATH = "/api/v1/users/me";
 
 /**
@@ -178,7 +178,7 @@ export function getAdminErrorMessage(error: unknown): string {
 }
 
 /**
- * GET /api/admin/users -> Promise<ManagedUser[]>
+ * GET /api/v1/users -> Promise<ManagedUser[]>
  */
 export async function getAdminUsers(
   signal?: AbortSignal,
@@ -198,7 +198,7 @@ export async function getAdminUsers(
 }
 
 /**
- * POST /api/admin/users -> Promise<ManagedUser> (accepts CreateUserPayload)
+ * POST /api/v1/users -> Promise<ManagedUser> (accepts CreateUserPayload)
  */
 export async function createAdminUser(
   payload: CreateUserPayload,
@@ -227,7 +227,7 @@ export async function createAdminUser(
 }
 
 /**
- * PATCH /api/admin/users/${userId} -> Promise<ManagedUser> (accepts UpdateUserPayload)
+ * PATCH /api/v1/users/${userId} -> Promise<ManagedUser> (accepts UpdateUserPayload)
  */
 export async function updateAdminUser(
   userId: string,
