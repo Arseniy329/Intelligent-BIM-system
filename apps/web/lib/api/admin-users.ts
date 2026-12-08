@@ -242,7 +242,6 @@ export async function updateAdminUser(
   }
   if (payload.isActive !== undefined) {
     body.is_active = payload.isActive;
-    body.isActive = payload.isActive;
   }
 
   const response = await apiFetch(path, {
