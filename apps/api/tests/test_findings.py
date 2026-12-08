@@ -1476,13 +1476,15 @@ class TestFindingsApiIntegration(unittest.TestCase):
         bucket.download.return_value = source_file.read_bytes()
         with tempfile.TemporaryDirectory() as out:
             result_file = Path(out) / "result.dxf"
-            bucket.upload.side_effect = lambda path, file, file_options: shutil.copyfile(
-                file, result_file
+            bucket.upload.side_effect = lambda path, file, file_options: (
+                shutil.copyfile(file, result_file)
             )
             place_resp = self.client.post(f"/api/v1/drawings/{self.drawing_id}/place")
             self.assertEqual(place_resp.status_code, 200, place_resp.text)
-            inserts = ezdxf.readfile(result_file).modelspace().query(
-                'INSERT[layer=="SYS_FIRE_FACP"]'
+            inserts = (
+                ezdxf.readfile(result_file)
+                .modelspace()
+                .query('INSERT[layer=="SYS_FIRE_FACP"]')
             )
             self.assertEqual(len(inserts), 1)
             self.assertEqual(inserts[0].dxf.name, "FIRE_FACP")
