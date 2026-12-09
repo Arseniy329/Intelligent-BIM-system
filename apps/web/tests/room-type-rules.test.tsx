@@ -6,19 +6,24 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { DrawingResult } from "@bim/contracts";
 import type { Rule } from "@/lib/api/rules";
-import { fetchRules } from "@/lib/api/rules";
+import { adaptRule, fetchRules } from "@/lib/api/rules";
 import { DEFAULT_ROOM_TYPES } from "@/lib/rooms/room-types-api";
 import {
   ALL_ROOM_TYPES_FILTER,
   HEIGHT_UNVERIFIED_TEXT,
+  NOT_PROVIDED_ROOM_TYPE_EXPLANATION,
+  NOT_PROVIDED_ROOM_TYPE_GROUP,
+  NOT_PROVIDED_ROOM_TYPE_LABEL,
   PRELIMINARY_ZONE_SELECTION_TEXT,
   UNIVERSAL_ROOM_TYPE_FILTER,
+  UNIVERSAL_ROOM_TYPE_LABEL,
   evaluateRuleHeight,
   filterRulesByRoomType,
   formatRuleRoomTypeScope,
   groupRulesByRoomType,
   matchesRuleHeight,
   normalizeRoomTypeCode,
+  resolveRuleRoomTypeScope,
   resolveRulesForRoom,
   resolveRulesForZonedRoom,
 } from "@/lib/rules/room-type-rules";
@@ -1146,5 +1151,205 @@ describe("RulesTable room-type filtering and grouping + DrawingDetail integratio
 
     // Restore default empty zones mock for subsequent tests
     vi.mocked(planFeaturesApi.zones).mockResolvedValue([]);
+  });
+
+  it("distinguishes missing scope, empty roomTypes [], unknown, explicit null, and specific 'office' across adapter -> resolver -> RoomsTable & RulesTable", () => {
+    const rawApiRecords = [
+      {
+        id: "r-missing",
+        rule: "Правило без поля області",
+        value: "5 м",
+        document: "ДБН",
+        clause: "1.1",
+        status: "verified",
+      },
+      {
+        id: "r-general",
+        rule: "Підтверджене загальне правило",
+        value: "9 м",
+        room_type: null,
+        document: "ДСТУ EN 54-14:2021",
+        clause: "6.5.2",
+        status: "verified",
+      },
+      {
+        id: "r-empty-array",
+        name: "Правило з порожнім roomTypes []",
+        value: "6 м",
+        roomTypes: [],
+        document: "ДБН",
+        clause: "2.1",
+        verificationStatus: "verified",
+      },
+      {
+        id: "r-unknown",
+        rule: "Правило з областю unknown",
+        value: "8 м",
+        room_type: "unknown",
+        document: "ДБН",
+        clause: "3.1",
+        status: "needs_verification",
+      },
+      {
+        id: "r-office",
+        rule: "Спеціальне правило для офісу",
+        value: "4 м",
+        room_type: "office",
+        document: "ДБН",
+        clause: "4.1",
+        status: "verified",
+      },
+    ];
+
+    // 1. Adapter (`adaptRule`): keeps omitted / `roomTypes: []` as `undefined`, preserves `null` and `"unknown"`
+    const adapted = rawApiRecords.map(adaptRule);
+    expect(adapted[0].room_type).toBeUndefined();
+    expect(adapted[1].room_type).toBeNull();
+    expect(adapted[2].room_type).toBeUndefined();
+    expect(adapted[3].room_type).toBe("unknown");
+    expect(adapted[4].room_type).toBe("office");
+
+    // 2. Scope parser: only explicit `null` is `general`; missing, `[]`, and `unknown` are `not_provided`
+    expect(resolveRuleRoomTypeScope(adapted[0], DEFAULT_ROOM_TYPES)).toEqual({
+      kind: "not_provided",
+      reason: "missing",
+    });
+    expect(resolveRuleRoomTypeScope(adapted[1], DEFAULT_ROOM_TYPES)).toEqual({
+      kind: "general",
+    });
+    expect(resolveRuleRoomTypeScope(adapted[2], DEFAULT_ROOM_TYPES)).toEqual({
+      kind: "not_provided",
+      reason: "missing",
+    });
+    expect(resolveRuleRoomTypeScope(adapted[3], DEFAULT_ROOM_TYPES)).toEqual({
+      kind: "not_provided",
+      reason: "unknown",
+    });
+    expect(resolveRuleRoomTypeScope(adapted[4], DEFAULT_ROOM_TYPES)).toEqual({
+      kind: "specific",
+      codes: ["office"],
+      rawTokens: ["office"],
+      hasUnknown: false,
+    });
+    expect(formatRuleRoomTypeScope(adapted[0], DEFAULT_ROOM_TYPES)).toBe(NOT_PROVIDED_ROOM_TYPE_LABEL);
+    expect(formatRuleRoomTypeScope(adapted[1], DEFAULT_ROOM_TYPES)).toBe(UNIVERSAL_ROOM_TYPE_LABEL);
+    expect(formatRuleRoomTypeScope(adapted[2], DEFAULT_ROOM_TYPES)).toBe(NOT_PROVIDED_ROOM_TYPE_LABEL);
+    expect(formatRuleRoomTypeScope(adapted[3], DEFAULT_ROOM_TYPES)).toBe(NOT_PROVIDED_ROOM_TYPE_LABEL);
+    expect(
+      formatRuleRoomTypeScope({ room_type: "office, unknown" }, DEFAULT_ROOM_TYPES),
+    ).toBe("Офіс, кабінет · Не надано");
+
+    // 3. Resolver (`resolveRulesForRoom` for `office`):
+    // Only explicit `null` enters `generalRules`; missing / [] / `unknown` are NEVER included.
+    const officeResolution = resolveRulesForRoom(adapted, "office", 3.0, DEFAULT_ROOM_TYPES);
+    expect(officeResolution.status).toBe("resolved");
+    if (officeResolution.status === "resolved") {
+      expect(officeResolution.specificRules.map((r) => r.id)).toEqual(["r-office"]);
+      expect(officeResolution.generalRules.map((r) => r.id)).toEqual(["r-general"]);
+      expect(officeResolution.applicableRules.map((r) => r.id)).toEqual(["r-office", "r-general"]);
+    }
+
+    // Filter & group helpers:
+    expect(filterRulesByRoomType(adapted, UNIVERSAL_ROOM_TYPE_FILTER, DEFAULT_ROOM_TYPES).map((r) => r.id)).toEqual([
+      "r-general",
+    ]);
+    expect(filterRulesByRoomType(adapted, "office", DEFAULT_ROOM_TYPES).map((r) => r.id)).toEqual([
+      "r-office",
+      "r-general",
+    ]);
+    const groups = groupRulesByRoomType(adapted, DEFAULT_ROOM_TYPES);
+    expect(groups.map((g) => g.key)).toEqual([
+      "office",
+      UNIVERSAL_ROOM_TYPE_FILTER,
+      NOT_PROVIDED_ROOM_TYPE_GROUP,
+    ]);
+    expect(groups.find((g) => g.key === UNIVERSAL_ROOM_TYPE_FILTER)?.rules.map((r) => r.id)).toEqual([
+      "r-general",
+    ]);
+    expect(groups.find((g) => g.key === NOT_PROVIDED_ROOM_TYPE_GROUP)?.rules.map((r) => r.id)).toEqual([
+      "r-missing",
+      "r-empty-array",
+      "r-unknown",
+    ]);
+
+    // 4. `RoomsTable`: `office` row shows only specific `r-office` and explicit general `r-general`
+    const officeRoom: Room = {
+      id: "room-off",
+      number: "101",
+      name: "Кабінет",
+      roomType: "office",
+      height: 3.0,
+      area: 20,
+      source: "auto",
+      isConfirmed: true,
+    };
+    renderWithClient(
+      <RoomsTable rooms={[officeRoom]} roomTypes={DEFAULT_ROOM_TYPES} rules={adapted} />,
+    );
+    const officeRow = screen.getByText("101 · Кабінет").closest("tr")!;
+    expect(within(officeRow).getByText("Спеціальне правило для офісу")).toBeInTheDocument();
+    expect(within(officeRow).getByText("Підтверджене загальне правило")).toBeInTheDocument();
+    expect(within(officeRow).queryByText("Правило без поля області")).not.toBeInTheDocument();
+    expect(within(officeRow).queryByText("Правило з порожнім roomTypes []")).not.toBeInTheDocument();
+    expect(within(officeRow).queryByText("Правило з областю unknown")).not.toBeInTheDocument();
+    cleanup();
+
+    // 5. `RulesTable`:
+    // Full catalog shows all 5 rules, with only explicit `null` badged «Усі типи приміщень»,
+    // while missing / [] / `unknown` show «Не надано» + explanation.
+    const { rerender } = render(
+      <RulesTable
+        rules={adapted}
+        roomTypes={DEFAULT_ROOM_TYPES}
+        roomTypeFilter={ALL_ROOM_TYPES_FILTER}
+      />,
+    );
+
+    const missingRow = screen.getByText("Правило без поля області").closest("tr")!;
+    expect(missingRow.querySelector('[data-scope="not_provided"]')).toHaveTextContent(NOT_PROVIDED_ROOM_TYPE_LABEL);
+    expect(within(missingRow).getByText(NOT_PROVIDED_ROOM_TYPE_EXPLANATION)).toBeInTheDocument();
+    expect(within(missingRow).queryByText(UNIVERSAL_ROOM_TYPE_LABEL)).not.toBeInTheDocument();
+
+    const emptyArrRow = screen.getByText("Правило з порожнім roomTypes []").closest("tr")!;
+    expect(emptyArrRow.querySelector('[data-scope="not_provided"]')).toHaveTextContent(NOT_PROVIDED_ROOM_TYPE_LABEL);
+    expect(within(emptyArrRow).queryByText(UNIVERSAL_ROOM_TYPE_LABEL)).not.toBeInTheDocument();
+
+    const unknownRow = screen.getByText("Правило з областю unknown").closest("tr")!;
+    expect(unknownRow.querySelector('[data-scope="not_provided"]')).toHaveTextContent(NOT_PROVIDED_ROOM_TYPE_LABEL);
+    expect(within(unknownRow).queryByText(UNIVERSAL_ROOM_TYPE_LABEL)).not.toBeInTheDocument();
+
+    const generalRow = screen.getByText("Підтверджене загальне правило").closest("tr")!;
+    expect(generalRow.querySelector('[data-scope="universal"]')).toHaveTextContent(UNIVERSAL_ROOM_TYPE_LABEL);
+
+    // Filter «Лише загальні (усі типи)» includes ONLY explicit `null` record
+    rerender(
+      <RulesTable
+        rules={adapted}
+        roomTypes={DEFAULT_ROOM_TYPES}
+        roomTypeFilter={UNIVERSAL_ROOM_TYPE_FILTER}
+      />,
+    );
+    expect(screen.getByText("Підтверджене загальне правило")).toBeInTheDocument();
+    expect(screen.queryByText("Правило без поля області")).not.toBeInTheDocument();
+    expect(screen.queryByText("Правило з порожнім roomTypes []")).not.toBeInTheDocument();
+    expect(screen.queryByText("Правило з областю unknown")).not.toBeInTheDocument();
+    expect(screen.queryByText("Спеціальне правило для офісу")).not.toBeInTheDocument();
+
+    // Grouping in full catalog places unprovided rules into «Область не надано» rather than universal
+    rerender(
+      <RulesTable
+        rules={adapted}
+        roomTypes={DEFAULT_ROOM_TYPES}
+        roomTypeFilter={ALL_ROOM_TYPES_FILTER}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Групувати за типом приміщення" }));
+    const unprovidedGroup = screen.getByRole("region", { name: "Правила для типу: Область не надано" });
+    expect(within(unprovidedGroup).getByText("Правило без поля області")).toBeInTheDocument();
+    expect(within(unprovidedGroup).getByText("Правило з порожнім roomTypes []")).toBeInTheDocument();
+    expect(within(unprovidedGroup).getByText("Правило з областю unknown")).toBeInTheDocument();
+    const generalGroup = screen.getByRole("region", { name: "Правила для типу: Усі типи приміщень (загальні)" });
+    expect(within(generalGroup).getByText("Підтверджене загальне правило")).toBeInTheDocument();
+    expect(within(generalGroup).queryByText("Правило без поля області")).not.toBeInTheDocument();
   });
 });

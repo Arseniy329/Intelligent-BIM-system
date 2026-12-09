@@ -24,13 +24,14 @@ import type { Rule } from "@/lib/api/rules";
 import { DEFAULT_ROOM_TYPES, getRoomTypeName } from "@/lib/rooms/room-types-api";
 import {
   ALL_ROOM_TYPES_FILTER,
+  NOT_PROVIDED_ROOM_TYPE_EXPLANATION,
   UNIVERSAL_ROOM_TYPE_FILTER,
   UNIVERSAL_ROOM_TYPE_LABEL,
   filterRulesByRoomType,
   formatRuleRoomTypeScope,
   getRoomTypeFilterOptions,
   groupRulesByRoomType,
-  parseRuleRoomTypes,
+  resolveRuleRoomTypeScope,
 } from "@/lib/rules/room-type-rules";
 
 const ALL_STATUSES = "__all__";
@@ -94,14 +95,33 @@ function formatCheckedAt(value: string | null | undefined): string {
 }
 
 function RoomTypeScopeBadge({ rule, catalog }: { rule: Rule; catalog: RoomType[] }) {
-  const hasSpecificTypes = parseRuleRoomTypes(rule).length > 0;
+  const scope = resolveRuleRoomTypeScope(rule, catalog);
   const label = formatRuleRoomTypeScope(rule, catalog);
 
-  if (!hasSpecificTypes) {
+  if (scope.kind === "general") {
     return (
       <Badge variant="muted" data-slot="rule-room-type-scope" data-scope="universal">
         {UNIVERSAL_ROOM_TYPE_LABEL}
       </Badge>
+    );
+  }
+
+  if (scope.kind === "not_provided") {
+    return (
+      <div className="space-y-0.5">
+        <Badge
+          variant="muted"
+          data-slot="rule-room-type-scope"
+          data-scope="not_provided"
+          className="border-amber-200 bg-amber-50 text-amber-900"
+        >
+          <span aria-hidden="true">?</span>
+          <span>{label}</span>
+        </Badge>
+        <span className="block text-[11px] text-[var(--bim-color-text-secondary)]">
+          {NOT_PROVIDED_ROOM_TYPE_EXPLANATION}
+        </span>
+      </div>
     );
   }
 
@@ -371,11 +391,13 @@ export function RulesTable({
                   {group.label}
                 </h3>
                 <Badge
-                  variant={group.isUniversal ? "muted" : "default"}
+                  variant={group.scopeKind === "general" ? "muted" : "default"}
                   className={
-                    group.isUniversal
-                      ? undefined
-                      : "border-[var(--bim-color-semantic-info-border)] bg-[var(--bim-color-badge-info-bg)] text-[var(--bim-color-badge-info-text)]"
+                    group.scopeKind === "specific"
+                      ? "border-[var(--bim-color-semantic-info-border)] bg-[var(--bim-color-badge-info-bg)] text-[var(--bim-color-badge-info-text)]"
+                      : group.scopeKind === "not_provided"
+                        ? "border-amber-200 bg-amber-50 text-amber-900"
+                        : undefined
                   }
                 >
                   {group.rules.length}

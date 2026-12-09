@@ -49,12 +49,19 @@ async function getErrorDetail(response: Response): Promise<string> {
   return "";
 }
 
-function toRule(raw: unknown): Rule {
+export function adaptRule(raw: unknown): Rule {
   const record = (raw ?? {}) as Record<string, unknown>;
   const code = record.ruleId ?? record.rule_id;
   let scope: string | null | undefined;
-  if (Array.isArray(record.roomTypes) && record.roomTypes.every(type => typeof type === "string")) {
-    scope = record.roomTypes.length ? record.roomTypes.join(", ") : null;
+  if (Array.isArray(record.roomTypes) && record.roomTypes.every((type) => typeof type === "string")) {
+    const tokens = record.roomTypes.map((type) => type.trim()).filter(Boolean);
+    if (tokens.length > 0) {
+      scope = tokens.join(", ");
+    } else if (record.room_type === null) {
+      scope = null;
+    }
+    // Empty `roomTypes: []` without explicit `room_type: null` stays `undefined` (not provided),
+    // never promoted to a confirmed universal (`null`) rule.
   } else if (record.room_type === null || typeof record.room_type === "string") {
     scope = record.room_type;
   }
@@ -110,12 +117,12 @@ export async function fetchRules(signal?: AbortSignal): Promise<Rule[]> {
 
   const data = (await response.json()) as unknown;
   if (Array.isArray(data)) {
-    return data.map(toRule);
+    return data.map(adaptRule);
   }
 
   const items = (data as RulesResponse | null)?.items;
   if (Array.isArray(items)) {
-    return items.map(toRule);
+    return items.map(adaptRule);
   }
 
   throw new Error("Некоректна відповідь каталогу правил.");

@@ -4,8 +4,13 @@ import { DEFAULT_ROOM_TYPES, getRoomTypeName } from "@/lib/rooms/room-types-api"
 
 export const ALL_ROOM_TYPES_FILTER = "__all__";
 export const UNIVERSAL_ROOM_TYPE_FILTER = "__universal__";
+export const NOT_PROVIDED_ROOM_TYPE_GROUP = "__not_provided__";
 export const UNIVERSAL_ROOM_TYPE_LABEL = "Усі типи приміщень";
 export const UNIVERSAL_ROOM_TYPE_GROUP_LABEL = "Усі типи приміщень (загальні)";
+export const NOT_PROVIDED_ROOM_TYPE_LABEL = "Не надано";
+export const NOT_PROVIDED_ROOM_TYPE_GROUP_LABEL = "Область не надано";
+export const NOT_PROVIDED_ROOM_TYPE_EXPLANATION =
+  "Область дії правила не надано; не застосовується автоматично.";
 export const INSUFFICIENT_DATA_TEXT = "недостатньо даних";
 export const HEIGHT_UNVERIFIED_TEXT = "висоту не перевірено";
 export const PRELIMINARY_ZONE_SELECTION_TEXT = "Попередній відбір за типом і висотою зони";
@@ -17,9 +22,57 @@ export function isRoomTypeAssigned(roomType: string | null | undefined): roomTyp
   return trimmed.length > 0 && trimmed.toLowerCase() !== "unknown";
 }
 
+export type RuleRoomTypeScope =
+  | { kind: "general" }
+  | { kind: "not_provided"; reason: "missing" | "unknown" }
+  | { kind: "specific"; codes: string[]; rawTokens: string[]; hasUnknown: boolean };
+
 /**
- * Splits a rule's `room_type` field (comma-separated codes/names) into
- * normalized raw tokens. Empty array means the rule applies to all room types.
+ * Resolves a rule's room-type scope into one of three explicit states:
+ * - `"general"`: ONLY when `room_type === null` (explicit universal confirmation).
+ * - `"not_provided"`: when `room_type` is omitted (`undefined`), empty/blank, or
+ *   contains only `"unknown"` markers. Never collapses omitted/`unknown` into `"general"`.
+ * - `"specific"`: at least one known/custom room type token, preserving `hasUnknown` if mixed.
+ */
+export function resolveRuleRoomTypeScope(
+  rule: Pick<Rule, "room_type">,
+  catalog?: RoomType[],
+): RuleRoomTypeScope {
+  if (rule.room_type === null) {
+    return { kind: "general" };
+  }
+  if (typeof rule.room_type !== "string") {
+    return { kind: "not_provided", reason: "missing" };
+  }
+
+  const tokens = rule.room_type
+    .split(",")
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0);
+
+  if (tokens.length === 0) {
+    return { kind: "not_provided", reason: "missing" };
+  }
+
+  const rawTokens = tokens.filter((part) => part.toLowerCase() !== "unknown");
+  const hasUnknown = rawTokens.length < tokens.length;
+
+  if (rawTokens.length === 0) {
+    return { kind: "not_provided", reason: "unknown" };
+  }
+
+  return {
+    kind: "specific",
+    codes: rawTokens.map((raw) => normalizeRoomTypeCode(raw, catalog)),
+    rawTokens,
+    hasUnknown,
+  };
+}
+
+/**
+ * Splits a rule's `room_type` field into normalized non-`unknown` raw tokens.
+ * Callers distinguishing universal vs unprovided vs specific scope must use
+ * `resolveRuleRoomTypeScope` rather than treating `[]` as universal.
  */
 export function parseRuleRoomTypes(rule: Pick<Rule, "room_type">): string[] {
   if (!rule.room_type) return [];
@@ -66,16 +119,21 @@ export function formatRuleRoomTypeScope(
   rule: Pick<Rule, "room_type">,
   catalog?: RoomType[],
 ): string {
-  const rawTypes = parseRuleRoomTypes(rule);
-  if (rawTypes.length === 0) {
+  const scope = resolveRuleRoomTypeScope(rule, catalog);
+  if (scope.kind === "general") {
     return UNIVERSAL_ROOM_TYPE_LABEL;
   }
-  return rawTypes
-    .map((raw) => {
-      const code = normalizeRoomTypeCode(raw, catalog);
-      return getRoomTypeName(code, catalog) ?? raw;
-    })
-    .join(" · ");
+  if (scope.kind === "not_provided") {
+    return NOT_PROVIDED_ROOM_TYPE_LABEL;
+  }
+  const labels = scope.rawTokens.map((raw, index) => {
+    const code = scope.codes[index];
+    return getRoomTypeName(code, catalog) ?? raw;
+  });
+  if (scope.hasUnknown) {
+    labels.push(NOT_PROVIDED_ROOM_TYPE_LABEL);
+  }
+  return labels.join(" · ");
 }
 
 export function isRuleSpecificToRoomType(
@@ -84,8 +142,8 @@ export function isRuleSpecificToRoomType(
   catalog?: RoomType[],
 ): boolean {
   const target = normalizeRoomTypeCode(roomTypeCode, catalog);
-  const rawTypes = parseRuleRoomTypes(rule);
-  return rawTypes.some((raw) => normalizeRoomTypeCode(raw, catalog) === target);
+  const scope = resolveRuleRoomTypeScope(rule, catalog);
+  return scope.kind === "specific" && scope.codes.includes(target);
 }
 
 export function hasRuleHeightBounds(
@@ -182,9 +240,12 @@ export function resolveRulesForRoom(
   const unverifiedGeneral: Rule[] = [];
 
   for (const rule of rules) {
-    const rawTypes = parseRuleRoomTypes(rule);
-    const isUniversal = rawTypes.length === 0;
-    const isSpecific = !isUniversal && rawTypes.some((raw) => normalizeRoomTypeCode(raw, catalog) === roomTypeCode);
+    const scope = resolveRuleRoomTypeScope(rule, catalog);
+    if (scope.kind === "not_provided") {
+      continue;
+    }
+    const isUniversal = scope.kind === "general";
+    const isSpecific = scope.kind === "specific" && scope.codes.includes(roomTypeCode);
     if (!isUniversal && !isSpecific) {
       continue;
     }
@@ -391,9 +452,9 @@ export function resolveRulesForZonedRoom(
 
 /**
  * Filters rules by room type filter value:
- * - ALL_ROOM_TYPES_FILTER: returns all rules
- * - UNIVERSAL_ROOM_TYPE_FILTER: returns only general rules (`room_type` is empty)
- * - Specific room type code: returns type-specific rules first, followed by general rules
+ * - ALL_ROOM_TYPES_FILTER: returns all rules (including unprovided scope rules in catalog)
+ * - UNIVERSAL_ROOM_TYPE_FILTER: returns only confirmed general rules (`scope.kind === "general"`)
+ * - Specific room type code: returns type-specific rules first, followed by confirmed general rules
  */
 export function filterRulesByRoomType(
   rules: readonly Rule[],
@@ -404,7 +465,7 @@ export function filterRulesByRoomType(
     return [...rules];
   }
   if (roomTypeFilter === UNIVERSAL_ROOM_TYPE_FILTER) {
-    return rules.filter((rule) => parseRuleRoomTypes(rule).length === 0);
+    return rules.filter((rule) => resolveRuleRoomTypeScope(rule, catalog).kind === "general");
   }
 
   const target = normalizeRoomTypeCode(roomTypeFilter, catalog);
@@ -412,10 +473,13 @@ export function filterRulesByRoomType(
   const general: Rule[] = [];
 
   for (const rule of rules) {
-    const rawTypes = parseRuleRoomTypes(rule);
-    if (rawTypes.length === 0) {
+    const scope = resolveRuleRoomTypeScope(rule, catalog);
+    if (scope.kind === "not_provided") {
+      continue;
+    }
+    if (scope.kind === "general") {
       general.push(rule);
-    } else if (rawTypes.some((raw) => normalizeRoomTypeCode(raw, catalog) === target)) {
+    } else if (scope.codes.includes(target)) {
       specific.push(rule);
     }
   }
@@ -426,13 +490,15 @@ export function filterRulesByRoomType(
 export interface RoomTypeRuleGroup {
   key: string;
   label: string;
+  scopeKind: "specific" | "general" | "not_provided";
   isUniversal: boolean;
   rules: Rule[];
 }
 
 /**
- * Groups rules by room type, placing specific room-type groups first and
- * universal rules ("Усі типи приміщень (загальні)") last.
+ * Groups rules by room type, placing specific room-type groups first,
+ * confirmed universal rules («Усі типи приміщень (загальні)») next,
+ * and rules without a provided scope («Область не надано») last.
  */
 export function groupRulesByRoomType(
   rules: readonly Rule[],
@@ -445,8 +511,8 @@ export function groupRulesByRoomType(
   const map = new Map<string, RoomTypeRuleGroup>();
 
   for (const rule of rules) {
-    const rawTypes = parseRuleRoomTypes(rule);
-    if (rawTypes.length === 0) {
+    const scope = resolveRuleRoomTypeScope(rule, catalog);
+    if (scope.kind === "general") {
       const existing = map.get(UNIVERSAL_ROOM_TYPE_FILTER);
       if (existing) {
         existing.rules.push(rule);
@@ -454,6 +520,7 @@ export function groupRulesByRoomType(
         map.set(UNIVERSAL_ROOM_TYPE_FILTER, {
           key: UNIVERSAL_ROOM_TYPE_FILTER,
           label: UNIVERSAL_ROOM_TYPE_GROUP_LABEL,
+          scopeKind: "general",
           isUniversal: true,
           rules: [rule],
         });
@@ -461,11 +528,27 @@ export function groupRulesByRoomType(
       continue;
     }
 
+    if (scope.kind === "not_provided") {
+      const existing = map.get(NOT_PROVIDED_ROOM_TYPE_GROUP);
+      if (existing) {
+        existing.rules.push(rule);
+      } else {
+        map.set(NOT_PROVIDED_ROOM_TYPE_GROUP, {
+          key: NOT_PROVIDED_ROOM_TYPE_GROUP,
+          label: NOT_PROVIDED_ROOM_TYPE_GROUP_LABEL,
+          scopeKind: "not_provided",
+          isUniversal: false,
+          rules: [rule],
+        });
+      }
+      continue;
+    }
+
     const seenForRule = new Set<string>();
-    for (const raw of rawTypes) {
-      const code = normalizeRoomTypeCode(raw, catalog);
-      if (seenForRule.has(code)) continue;
+    scope.codes.forEach((code, index) => {
+      if (seenForRule.has(code)) return;
       seenForRule.add(code);
+      const raw = scope.rawTokens[index];
       const label = getRoomTypeName(code, catalog) ?? raw;
       const existing = map.get(code);
       if (existing) {
@@ -474,15 +557,24 @@ export function groupRulesByRoomType(
         map.set(code, {
           key: code,
           label,
+          scopeKind: "specific",
           isUniversal: false,
           rules: [rule],
         });
       }
-    }
+    });
   }
 
+  const kindRank: Record<RoomTypeRuleGroup["scopeKind"], number> = {
+    specific: 0,
+    general: 1,
+    not_provided: 2,
+  };
+
   return [...map.values()].sort((a, b) => {
-    if (a.isUniversal !== b.isUniversal) return a.isUniversal ? 1 : -1;
+    if (a.scopeKind !== b.scopeKind) {
+      return kindRank[a.scopeKind] - kindRank[b.scopeKind];
+    }
     const orderA = order.get(a.key) ?? Number.MAX_SAFE_INTEGER;
     const orderB = order.get(b.key) ?? Number.MAX_SAFE_INTEGER;
     if (orderA !== orderB) return orderA - orderB;
@@ -513,13 +605,14 @@ export function getRoomTypeFilterOptions(
   const seen = new Set(options.map((opt) => opt.code));
 
   for (const rule of rules) {
-    for (const raw of parseRuleRoomTypes(rule)) {
-      const code = normalizeRoomTypeCode(raw, catalog);
+    const scope = resolveRuleRoomTypeScope(rule, catalog);
+    if (scope.kind !== "specific") continue;
+    scope.codes.forEach((code, index) => {
       if (!seen.has(code)) {
         seen.add(code);
-        options.push({ code, label: getRoomTypeName(code, catalog) ?? raw });
+        options.push({ code, label: getRoomTypeName(code, catalog) ?? scope.rawTokens[index] });
       }
-    }
+    });
   }
 
   return options;
