@@ -37,7 +37,7 @@ export function useAdminUsersQuery(
 }
 
 /**
- * Mutation hook for creating a new user via POST /api/admin/users.
+ * Mutation hook for creating a new user via POST /api/v1/users.
  * - On success: invalidates ['admin', 'users'] and triggers a success toast.
  * - On error: displays appropriate error toast.
  */
@@ -80,7 +80,7 @@ export type UpdateUserVariables =
     } & UpdateUserPayload);
 
 /**
- * Mutation hook for updating an existing user via PATCH /api/admin/users/${userId}.
+ * Mutation hook for updating an existing user via PATCH /api/v1/users/${userId}.
  * - On success: invalidates ['admin', 'users'] and triggers a toast.
  * - On error: displays appropriate error toast.
  */
