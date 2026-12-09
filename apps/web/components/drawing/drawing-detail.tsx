@@ -11,6 +11,13 @@ import { drawingApi, drawingErrorMessage, drawingMetadata, downloadLink, fetchDr
   type DownloadKind, type DrawingApi, type DrawingResponse, type DrawingResultView } from "@/lib/drawing/drawing-api";
 import { useDrawingDetail } from "@/lib/drawing/use-drawing-detail";
 import { RoomsTable, RoomEditForm } from "@/components/rooms";
+import { RulesTable } from "@/components/rules/rules-table";
+import {
+  ALL_ROOM_TYPES_FILTER,
+  INSUFFICIENT_DATA_TEXT,
+  isRoomTypeAssigned,
+  normalizeRoomTypeCode,
+} from "@/lib/rules/room-type-rules";
 import { mapContractRoomToRoom, getRoomBlockingReasons, type Room } from "@/types/rooms";
 import { useUpdateRoomMutation } from "@/lib/rooms/rooms-api";
 import { getRoomTypeName, useRoomTypes } from "@/lib/rooms/room-types-api";
@@ -95,6 +102,7 @@ function DrawingDetailContent({
   const [mode, setMode] = useState<"rooms" | "devices">("rooms");
   const [editingRoom, setEditingRoom] = useState<Room | null>(null);
   const [isEditingRoomDirty, setIsEditingRoomDirty] = useState(false);
+  const [rulesRoomTypeFilter, setRulesRoomTypeFilter] = useState<string>(ALL_ROOM_TYPES_FILTER);
   const loadedResult = state.detail.data && isDrawingResult(state.detail.data) ? state.detail.data : null;
   const roomTypes = useRoomTypes(undefined, !demo && !!loadedResult?.rooms.length);
   const queryClient = useQueryClient();
@@ -110,7 +118,14 @@ function DrawingDetailContent({
   const rules = useQuery({
     queryKey: ["drawing-rules", id, state.detail.dataUpdatedAt],
     queryFn: ({ signal }) => fetchRules(signal),
-    enabled: !demo && (!!loadedResult?.devices.some(device => device.ruleId) || (activeTab === "findings" || activeTab === "report") && !!loadedResult),
+    enabled:
+      !demo &&
+      !!loadedResult &&
+      (!!loadedResult.devices.some(device => device.ruleId) ||
+        activeTab === "rooms" ||
+        activeTab === "rules" ||
+        activeTab === "findings" ||
+        activeTab === "report"),
     retry: false, refetchOnWindowFocus: false,
   });
   const editor = usePlanEditor({ drawingId: id, rooms: loadedResult?.rooms ?? [], devices: loadedResult?.devices ?? [], selectRoom: setSelectedRoomId,
@@ -664,6 +679,9 @@ function DrawingDetailContent({
                 room={
                   mappedRooms.find((r) => r.id === editingRoom.id) ?? editingRoom
                 }
+                roomTypes={roomTypes.data}
+                rules={rules.isError ? undefined : rules.data}
+                rulesLoading={!demo && (rules.isPending || rules.isFetching)}
                 isSaving={updateRoomMutation.isPending}
                 onDirtyChange={setIsEditingRoomDirty}
                 onSave={async (updatedRoom) => {
@@ -693,6 +711,16 @@ function DrawingDetailContent({
               }}
               zones={features.data?.zones}
               rooms={mappedRooms}
+              roomTypes={roomTypes.data}
+              rules={rules.isError ? undefined : rules.data}
+              rulesLoading={!demo && (rules.isPending || rules.isFetching)}
+              rulesError={rules.isError}
+              placementReport={metadata.status === "processed" ? placement : null}
+              onViewRulesForType={(roomTypeCode) => {
+                if (editor.blocked) return;
+                setRulesRoomTypeFilter(roomTypeCode);
+                navigateTab("rules");
+              }}
               hasError={isProcessingError}
               errorMessage={processingFailureMessage}
               selectedRoomId={selectedRoomId}
@@ -729,14 +757,109 @@ function DrawingDetailContent({
         </div>
       )}
 
-      {activeTab === "rules" && (
-        <section aria-label="Правила й норми" className="rounded-xl border border-[var(--bim-color-border-default)] bg-[var(--bim-color-surface-default)] p-6 space-y-3">
-          <h2 className="text-xl font-semibold">Правила й норми</h2>
-          <p className="text-sm text-[var(--bim-color-text-secondary)]">
-            Перевірка відповідності пожежних датчиків нормативним вимогам ДБН.
-          </p>
-        </section>
-      )}
+      {activeTab === "rules" && (() => {
+        const roomTypeCounts = new Map<string, number>();
+        let untypedCount = 0;
+        for (const room of mappedRooms) {
+          if (isRoomTypeAssigned(room.roomType)) {
+            const code = normalizeRoomTypeCode(room.roomType, roomTypes.data);
+            roomTypeCounts.set(code, (roomTypeCounts.get(code) ?? 0) + 1);
+          } else {
+            untypedCount += 1;
+          }
+        }
+        const drawingRoomTypeEntries = [...roomTypeCounts.entries()];
+
+        return (
+          <section aria-label="Правила й норми" className="space-y-4">
+            <div className="space-y-1">
+              <h2 className="text-xl font-semibold text-[var(--bim-color-text-primary)]">
+                Правила й норми
+              </h2>
+              <p className="text-sm text-[var(--bim-color-text-secondary)]">
+                Правила розміщення та перевірки пожежної сигналізації за типом приміщення.
+              </p>
+            </div>
+
+            {untypedCount > 0 && (
+              <div
+                role="alert"
+                data-slot="rules-untyped-rooms-warning"
+                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-sm text-amber-900"
+              >
+                <span>
+                  Для {untypedCount}{" "}
+                  {untypedCount % 10 === 1 && untypedCount % 100 !== 11 ? "приміщення" : "приміщень"} не задано тип — статус «{INSUFFICIENT_DATA_TEXT}».
+                  {" "}Оберіть тип у таблиці «Приміщення», щоб застосувати правила.
+                </span>
+                <button
+                  type="button"
+                  disabled={editor.blocked}
+                  onClick={() => navigateTab("rooms")}
+                  className="shrink-0 text-xs font-semibold text-amber-900 underline hover:text-amber-950 cursor-pointer"
+                >
+                  Перейти до приміщень →
+                </button>
+              </div>
+            )}
+
+            {drawingRoomTypeEntries.length > 0 && (
+              <div
+                data-slot="drawing-room-type-chips"
+                className="flex flex-wrap items-center gap-2"
+                aria-label="Типи приміщень на цьому кресленні"
+              >
+                <span className="text-xs font-medium text-[var(--bim-color-text-secondary)]">
+                  Типи на кресленні:
+                </span>
+                <button
+                  type="button"
+                  aria-pressed={rulesRoomTypeFilter === ALL_ROOM_TYPES_FILTER}
+                  onClick={() => setRulesRoomTypeFilter(ALL_ROOM_TYPES_FILTER)}
+                  className={cn(
+                    "rounded-full border px-3 py-1 text-xs font-medium transition-colors cursor-pointer",
+                    rulesRoomTypeFilter === ALL_ROOM_TYPES_FILTER
+                      ? "border-[var(--bim-color-brand-primary)] bg-[var(--bim-color-brand-primary-subtle)] text-[var(--bim-color-brand-primary)]"
+                      : "border-[var(--bim-color-border-default)] bg-[var(--bim-color-surface-default)] text-[var(--bim-color-text-secondary)] hover:text-[var(--bim-color-text-primary)]",
+                  )}
+                >
+                  Усі типи
+                </button>
+                {drawingRoomTypeEntries.map(([code, count]) => {
+                  const label = getRoomTypeName(code, roomTypes.data) ?? code;
+                  const active = rulesRoomTypeFilter === code;
+                  return (
+                    <button
+                      key={code}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => setRulesRoomTypeFilter(code)}
+                      className={cn(
+                        "rounded-full border px-3 py-1 text-xs font-medium transition-colors cursor-pointer",
+                        active
+                          ? "border-[var(--bim-color-brand-primary)] bg-[var(--bim-color-brand-primary-subtle)] text-[var(--bim-color-brand-primary)]"
+                          : "border-[var(--bim-color-border-default)] bg-[var(--bim-color-surface-default)] text-[var(--bim-color-text-secondary)] hover:text-[var(--bim-color-text-primary)]",
+                      )}
+                    >
+                      {label} ({count})
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            <RulesTable
+              rules={rules.isError ? [] : rules.data ?? []}
+              roomTypes={roomTypes.data}
+              roomTypeFilter={rulesRoomTypeFilter}
+              onRoomTypeFilterChange={setRulesRoomTypeFilter}
+              loading={!demo && (rules.isPending || rules.isFetching)}
+              error={rules.isError ? "Не вдалося завантажити правила." : null}
+              onRetry={() => void rules.refetch()}
+            />
+          </section>
+        );
+      })()}
 
       {activeTab === "report" && (() => {
         const auditState = resolveFindingsAuditState({
