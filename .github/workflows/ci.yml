@@ -71,7 +71,6 @@ jobs:
   e2e:
     name: Playwright end-to-end
     runs-on: ubuntu-latest
-    if: ${{ github.event_name == 'push' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -96,6 +95,15 @@ jobs:
           E2E_USER_PASSWORD: ${{ secrets.E2E_USER_PASSWORD }}
           E2E_APP_URL: ${{ secrets.E2E_APP_URL }}
         run: npx playwright test --config=e2e/playwright.config.ts
+
+      - name: Upload Playwright results
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-results
+          path: test-results/
+          retention-days: 3
+          if-no-files-found: ignore
 
   migrations:
     name: Supabase Migrations
