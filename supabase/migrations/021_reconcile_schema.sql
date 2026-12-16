@@ -16,10 +16,24 @@
 -- після стандартизації дефолтів розширення схемі більше не потрібне). Дані норм і
 -- правил не чіпаємо (це BIM-298).
 
--- ── drawings: прибрати легасі file_path, посилити storage_path, статус ────────
+-- ── drawings: легасі file_path, посилити storage_path, статус ─────────────────
 -- file_path — легасі-копія storage_path (у проді file_path = storage_path для
--- всіх рядків); код скрізь використовує storage_path.
-alter table public.drawings drop column if exists file_path;
+-- всіх рядків); код ЧИТАЄ storage_path. АЛЕ create_drawing() досі ПИСАВ file_path,
+-- тож одразу дропнути колонку не можна — зламався б insert (P1 з ревʼю). Робимо
+-- expand-contract: тут file_path стає НЕОБОВ'ЯЗКОВОЮ (щоб і старий код, що пише
+-- file_path, і новий, що його не пише, працювали). Запис file_path прибрано в
+-- create_drawing() цим самим PR. Саме ВИДАЛЕННЯ колонки — окремою міграцією 022
+-- (supabase/migrations/_pending/022_drop_drawings_file_path.sql) ПІСЛЯ викатки
+-- коду на всі інстанси. Порядок деплою: 021 → код без запису file_path → (потім) 022.
+do $$ begin
+  if exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public' and table_name = 'drawings'
+      and column_name = 'file_path'
+  ) then
+    alter table public.drawings alter column file_path drop not null;
+  end if;
+end $$;
 alter table public.drawings alter column storage_path set not null;
 alter table public.drawings alter column created_at set not null;
 
