@@ -44,13 +44,17 @@ do $$ begin
     alter table public.drawings
       add constraint drawings_storage_path_key unique (storage_path);
   end if;
-  if not exists (select 1 from pg_constraint
-                 where conname = 'drawings_status_check'
-                   and conrelid = 'public.drawings'::regclass) then
-    alter table public.drawings add constraint drawings_status_check
-      check (status = any (array['pending','uploaded','processing','processed','error']));
-  end if;
 end $$;
+
+-- drawings_status_check: нормалізуємо ВИЗНАЧЕННЯ, а не лише наявність імені.
+-- Legacy-БД може мати однойменне, але вужче обмеження (напр., дозволяє 'uploaded',
+-- але не 'processing') — тоді перевірка «за іменем» лишила б несумісний стан, і
+-- API не зміг би виставити 'processing' під час обробки. Тому БЕЗУМОВНО дропаємо
+-- й додаємо канонічне визначення (рев'ю koldovsky). Наявні дані prod йому
+-- відповідають (статуси ⊆ набору — перевірено).
+alter table public.drawings drop constraint if exists drawings_status_check;
+alter table public.drawings add constraint drawings_status_check
+  check (status = any (array['pending','uploaded','processing','processed','error']));
 
 -- ── devices: not null, дефолт id, тип facp, каскади, індекс ───────────────────
 alter table public.devices alter column x set not null;
@@ -114,12 +118,9 @@ alter table public.rules add constraint rules_device_type_check
   check (device_type is null or device_type = any (
     array['smoke_detector','heat_detector','sounder','manual_call_point','facp']));
 
-do $$ begin
-  if not exists (select 1 from pg_constraint
-                 where conname = 'rules_threshold_check'
-                   and conrelid = 'public.rules'::regclass) then
-    alter table public.rules add constraint rules_threshold_check check (threshold > 0);
-  end if;
-end $$;
+-- rules_threshold_check: той самий патерн — нормалізуємо визначення (drop+add),
+-- а не лише наявність імені. Наявні дані: threshold > 0 (перевірено).
+alter table public.rules drop constraint if exists rules_threshold_check;
+alter table public.rules add constraint rules_threshold_check check (threshold > 0);
 
 create index if not exists idx_rules_threshold on public.rules using btree (threshold);

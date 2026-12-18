@@ -125,5 +125,36 @@ begin
     if sqlerrm <> 'ROLLBACK_PROBE' then raise; end if;
   end;
 
+  -- 10) drawings_status_check — ПОВЕДІНКА, не лише ім'я. Legacy мав однойменне,
+  --     але вужче обмеження (без 'processing'); 021 мусив його нормалізувати.
+  --     (а) uploaded -> processing проходить (саме цей перехід робить API обробки).
+  begin
+    update public.drawings set status = 'processing'
+     where id = '22222222-2222-2222-2222-222222222222';
+  exception when others then
+    raise exception 'перехід uploaded -> processing відхилено: %', sqlerrm;
+  end;
+  update public.drawings set status = 'uploaded'
+   where id = '22222222-2222-2222-2222-222222222222';
+  --     (б) недопустимий статус відхиляє САМЕ drawings_status_check (не інший).
+  declare
+    bad_rejected boolean := false;
+    cname text := '';
+  begin
+    begin
+      update public.drawings set status = 'bogus'
+       where id = '22222222-2222-2222-2222-222222222222';
+    exception when check_violation then
+      get stacked diagnostics cname = constraint_name;
+      bad_rejected := true;
+    end;
+    if not bad_rejected then
+      raise exception 'недопустимий статус не відхилено drawings_status_check';
+    end if;
+    if cname <> 'drawings_status_check' then
+      raise exception 'недопустимий статус відхилив інший констрейнт: %', cname;
+    end if;
+  end;
+
   raise notice 'assert_after: усі перевірки пройдено';
 end $$;

@@ -5,7 +5,12 @@ update public.drawings set file_path = storage_path where file_path is null;
 alter table public.drawings alter column file_path set not null;
 alter table public.drawings drop constraint if exists drawings_storage_path_key;
 alter table public.drawings alter column storage_path drop not null;
+-- Контрприклад до звірки «за іменем»: ОДНОЙМЕННЕ обмеження, але ВУЖЧЕ —
+-- дозволяє 'uploaded', але НЕ 'processing'. Перевірка за conname лишила б його,
+-- і API не зміг би виставити 'processing'. 021 має його нормалізувати.
 alter table public.drawings drop constraint if exists drawings_status_check;
+alter table public.drawings add constraint drawings_status_check
+  check (status = any (array['pending','uploaded','processed','error']));
 alter table public.drawings alter column created_at drop not null;
 alter table public.devices alter column x drop not null;
 alter table public.devices alter column y drop not null;
