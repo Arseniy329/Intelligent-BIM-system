@@ -1,7 +1,10 @@
 -- Перевірки ПІСЛЯ застосування 021 до синтетичного legacy-стану.
 -- Падають з винятком за першою ж невідповідністю.
 do $$
-declare n int; v text;
+declare
+  n int;
+  v text;
+  rule_delete_rejected boolean;
 begin
   -- 1) Рядки збережено (нічого не втрачено міграцією).
   select count(*) into n from public.profiles
@@ -24,14 +27,16 @@ begin
    where id = '11111111-1111-1111-1111-111111111111';
   if v <> 'true' then raise exception 'profiles.is_active не true: %', v; end if;
 
-  -- 3) file_path ще є як tombstone і дорівнює storage_path (нічого не дропнуто тут).
-  if exists (select 1 from information_schema.columns
-             where table_schema='public' and table_name='drawings'
-               and column_name='file_path') then
-    if exists (select 1 from public.drawings
-               where file_path is distinct from storage_path) then
-      raise exception 'file_path розійшовся зі storage_path після 021';
-    end if;
+  -- 3) file_path МАЄ існувати після 021 (дроп лише у 022). Якщо колонку випадково
+  --    дропнуть у 021, тест МАЄ ВПАСТИ, а не тихо пропустити перевірку (рев'ю).
+  if not exists (select 1 from information_schema.columns
+                 where table_schema='public' and table_name='drawings'
+                   and column_name='file_path') then
+    raise exception 'file_path дропнуто у 021 — має лишатися (nullable) до міграції 022';
+  end if;
+  if exists (select 1 from public.drawings
+             where file_path is distinct from storage_path) then
+    raise exception 'file_path розійшовся зі storage_path після 021';
   end if;
 
   -- 4) storage_path тепер NOT NULL + UNIQUE.
@@ -46,15 +51,24 @@ begin
     raise exception 'немає unique-констрейнта на storage_path';
   end if;
 
-  -- 5) КОНТРАКТ нового коду: insert креслення БЕЗ file_path проходить
-  --    (саме такий payload тепер шле create_drawing). Робимо вкладеним блоком,
-  --    щоб відкотити тестовий рядок.
+  -- 5) ОБИДВА контракти застосунку на проміжній схемі працюють: і СТАРИЙ код
+  --    (пише file_path), і НОВИЙ (не пише). Поки 022 не застосовано, старий
+  --    артефакт теж має проходити — інакше проміжний стан несумісний.
+  begin
+    insert into public.drawings (owner_id, original_file_name, storage_path, file_path, units, status)
+    values ('11111111-1111-1111-1111-111111111111', 'old.dxf',
+            '11111111/old/old.dxf', '11111111/old/old.dxf', 'mm', 'uploaded');
+  exception when others then
+    raise exception 'СТАРИЙ insert (з file_path) впав: %', sqlerrm;
+  end;
+  delete from public.drawings where storage_path = '11111111/old/old.dxf';
+
   begin
     insert into public.drawings (owner_id, original_file_name, storage_path, units, status)
     values ('11111111-1111-1111-1111-111111111111', 'new.dxf',
             '11111111/new/new.dxf', 'mm', 'uploaded');
   exception when others then
-    raise exception 'insert креслення без file_path впав: %', sqlerrm;
+    raise exception 'НОВИЙ insert (без file_path) впав: %', sqlerrm;
   end;
   delete from public.drawings where storage_path = '11111111/new/new.dxf';
 
@@ -74,6 +88,42 @@ begin
                    and column_name='updated_at') then
     raise exception 'rules.updated_at відсутня після 021';
   end if;
+
+  -- 8) FK devices.rule_id — поведінка на ДВОХ пов'язаних рядках (прилад + правило).
+  --    Видалення правила, на яке посилається розміщений прилад, МАЄ ВІДХИЛЯТИСЯ
+  --    (NO ACTION), а не каскадно видаляти прилади (зміну життєвого циклу правил
+  --    винесено в BIM-298). Пробу робимо у під-транзакції, яка відкочується.
+  rule_delete_rejected := false;
+  begin
+    delete from public.rules where id = '44444444-4444-4444-4444-444444444444';
+  exception when foreign_key_violation then
+    rule_delete_rejected := true;
+  end;
+  if not rule_delete_rejected then
+    raise exception 'видалення правила з пов''язаним приладом НЕ відхилено (rule_id не має бути ON DELETE CASCADE)';
+  end if;
+  -- прилад і його зв'язок із кресленням збереглися
+  select count(*) into n from public.devices
+   where id = '33333333-3333-3333-3333-333333333333'
+     and drawing_id = '22222222-2222-2222-2222-222222222222'
+     and rule_id = '44444444-4444-4444-4444-444444444444';
+  if n <> 1 then raise exception 'прилад/зв''язок із кресленням втрачено після проби видалення правила'; end if;
+  select count(*) into n from public.rules
+   where id = '44444444-4444-4444-4444-444444444444';
+  if n <> 1 then raise exception 'правило зникло після відхиленого видалення'; end if;
+
+  -- 9) FK devices.drawing_id — протилежний (легітимний) бік: видалення КРЕСЛЕННЯ
+  --    каскадно видаляє його прилади. Пробу форсовано відкочуємо sentinel-винятком.
+  begin
+    delete from public.drawings where id = '22222222-2222-2222-2222-222222222222';
+    if exists (select 1 from public.devices
+               where drawing_id = '22222222-2222-2222-2222-222222222222') then
+      raise exception 'каскад drawing_id не спрацював: прилади лишилися';
+    end if;
+    raise exception 'ROLLBACK_PROBE';  -- відкотити пробу, лишивши seed недоторканим
+  exception when others then
+    if sqlerrm <> 'ROLLBACK_PROBE' then raise; end if;
+  end;
 
   raise notice 'assert_after: усі перевірки пройдено';
 end $$;

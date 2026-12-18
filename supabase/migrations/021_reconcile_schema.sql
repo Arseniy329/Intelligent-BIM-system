@@ -63,13 +63,21 @@ alter table public.devices drop constraint if exists devices_type_check;
 alter table public.devices add constraint devices_type_check
   check (type = any (array['smoke_detector','heat_detector','sounder','manual_call_point','facp']));
 
--- FK з каскадним видаленням (у проді були без каскаду)
+-- drawing_id: ON DELETE CASCADE — видалення креслення видаляє його прилади
+-- (легітимно: прилади належать кресленню). У проді каскаду не було.
 alter table public.devices drop constraint if exists devices_drawing_id_fkey;
 alter table public.devices add constraint devices_drawing_id_fkey
   foreign key (drawing_id) references public.drawings(id) on delete cascade;
+
+-- rule_id: БЕЗ каскаду (NO ACTION) — зберігаємо попередню поведінку: спроба
+-- видалити правило каталогу, на яке посилається розміщений прилад, ВІДХИЛЯЄТЬСЯ.
+-- Каскад тут видаляв би вже розміщені прилади при видаленні правила — це зміна
+-- життєвого циклу правил, рішення по якій ще не погоджене. Винесено в BIM-298
+-- (рев'ю koldovsky). Нормалізуємо констрейнт до NO ACTION на будь-якій БД
+-- (у проді/clean він міг бути з каскадом або без).
 alter table public.devices drop constraint if exists devices_rule_id_fkey;
 alter table public.devices add constraint devices_rule_id_fkey
-  foreign key (rule_id) references public.rules(id) on delete cascade;
+  foreign key (rule_id) references public.rules(id);
 
 create index if not exists idx_devices_rule_id on public.devices using btree (rule_id);
 
