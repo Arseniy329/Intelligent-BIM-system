@@ -223,11 +223,13 @@ async def create_drawing(
 
     storage_path = f"{current_user.id}/{uuid4()}/{payload.original_file_name}"
 
+    # BIM-297: пишемо лише storage_path. Легасі-колонку drawings.file_path (копію
+    # storage_path) більше не заповнюємо — її робить необов'язковою міграція 021 і
+    # видалить міграція 022 після викатки цього коду на всі інстанси.
     insert_payload = {
         "owner_id": current_user.id,
         "original_file_name": payload.original_file_name,
         "storage_path": storage_path,
-        "file_path": storage_path,
         "units": payload.units,
         "status": "uploaded",
     }

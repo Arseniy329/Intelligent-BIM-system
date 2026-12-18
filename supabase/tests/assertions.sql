@@ -598,4 +598,17 @@ begin
   end if;
 end
 $$;
+
+-- BIM-297: поле, якого бракувало в міграціях і яке ламало чисту prod-базу.
+do $$
+begin
+  if not exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public' and table_name = 'profiles'
+      and column_name = 'is_active'
+  ) then
+    raise exception 'profiles.is_active must exist (used by users admin API)';
+  end if;
+end
+$$;
 rollback;
