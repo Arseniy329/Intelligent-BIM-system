@@ -8,6 +8,16 @@ from typing import Any
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import unary_union
 
+from src.modules.placement.coverage import (
+    DEFAULT_MIN_WALL_CLEARANCE_M,
+    ResolvedDetectorRule,
+    is_room_type_unset,
+    normalize_polygon,
+    normalize_room_type,
+    place_detectors_for_coverage,
+    scale_polygon_to_meters,
+)
+
 # Статуси результату розміщення для приміщення або зони (BIM-73).
 PLACED = "placed"
 INSUFFICIENT_DATA = "insufficient_data"
@@ -16,14 +26,13 @@ REASON_NO_HEIGHT = "Не введено висоту"
 REASON_NO_PLACEMENT_RULE = "Немає правила розміщення для цього типу приладу"
 # BIM-221: приміщення без визначеного типу не розміщуємо за загальним правилом —
 # норми залежать від призначення приміщення, тож інженер має задати тип.
-REASON_ROOM_TYPE_UNKNOWN = "Тип приміщення не визначено: задайте тип приміщення"
+REASON_ROOM_TYPE_UNKNOWN = (
+    "Недостатньо даних: тип приміщення не визначено — задайте тип приміщення"
+)
 REASON_BAD_OUTLINE = "Некоректний контур"
 
 # BIM-221: типи детекторів, серед яких тип приладу обирається за типом приміщення.
 DETECTOR_DEVICE_TYPES: tuple[str, ...] = ("smoke_detector", "heat_detector")
-# Коди типу приміщення, що означають «тип не задано» (див. room_types.json:
-# 'unknown' = «Тип не визначено»).
-UNSET_ROOM_TYPE_CODES = frozenset({"", "unknown"})
 REASON_PLACEMENT_FAILED = (
     "Не вдалося розмістити прилади: контур некоректний або сітка надто щільна"
 )
@@ -126,7 +135,7 @@ def select_rule_for_room(
     value_kind: str = "max_grid_spacing_m",
 ) -> RuleRecord | None:
     """Select the most specific applicable rule from Supabase rows."""
-    normalized_room_type = (room_type or "").strip().casefold()
+    normalized_room_type = normalize_room_type(room_type)
     candidates: list[tuple[tuple[int, int, float], RuleRecord]] = []
 
     for row in rules:
@@ -390,31 +399,117 @@ def coverage_axis_spacing_m(
     return _COVERAGE_SAFETY * min(step_m, 2.0 * wall_m)
 
 
+def resolve_min_wall_clearance(
+    rules: Sequence[Mapping[str, object]],
+    *,
+    device_type: str,
+    room_type: str | None,
+    height_m: float | None,
+    wall_rule: RuleRecord | None,
+    grid_rule: RuleRecord,
+) -> tuple[float, RuleRecord, str]:
+    """Resolve ``min_wall_clearance_m`` from rules, conditions, or fallback config.
+
+    Returns ``(value_m, source_rule_record, source_tag)``.
+    Source precedence:
+      1. dedicated ``min_wall_clearance_m`` row in ``public.rules``;
+      2. ``conditions.min_wall_clearance_m`` on the matched wall/grid rule row;
+      3. ``DEFAULT_MIN_WALL_CLEARANCE_M`` (0.5 m) when absent from ``public.rules``.
+    """
+    clearance_rule = select_rule_for_room(
+        rules,
+        device_type=device_type,
+        room_type=room_type,
+        room_height_m=height_m,
+        value_kind="min_wall_clearance_m",
+    )
+    if clearance_rule is not None:
+        return clearance_rule.threshold, clearance_rule, "rule_row"
+
+    for candidate in (wall_rule, grid_rule):
+        if candidate is None:
+            continue
+        for row in rules:
+            if str(row.get("id") or "") != candidate.id:
+                continue
+            conditions = row.get("conditions")
+            if isinstance(conditions, Mapping):
+                raw_min = _parse_optional_float(conditions.get("min_wall_clearance_m"))
+                if raw_min is not None and raw_min > 0:
+                    return raw_min, candidate, "rule_conditions"
+
+    return DEFAULT_MIN_WALL_CLEARANCE_M, wall_rule or grid_rule, "default_config"
+
+
+def build_resolved_detector_rule(
+    rules: Sequence[Mapping[str, object]],
+    *,
+    grid_rule: RuleRecord,
+    wall_rule: RuleRecord | None,
+    room_type: str | None,
+    height_m: float | None,
+) -> ResolvedDetectorRule:
+    """Build a unified ``ResolvedDetectorRule`` shared by placement & checker."""
+    max_spacing_m = float(grid_rule.threshold)
+    if wall_rule is not None and wall_rule.threshold > 0:
+        max_wall_dist_m = float(wall_rule.threshold)
+    else:
+        # Derive from spacing when no dedicated max_wall_distance_m rule exists.
+        max_wall_dist_m = max_spacing_m / 2.0
+
+    min_wall_dist_m, clearance_ref, min_source = resolve_min_wall_clearance(
+        rules,
+        device_type=grid_rule.device_type,
+        room_type=room_type,
+        height_m=height_m,
+        wall_rule=wall_rule,
+        grid_rule=grid_rule,
+    )
+    return ResolvedDetectorRule(
+        db_id=grid_rule.id,
+        rule_id=grid_rule.rule_id,
+        device_type=grid_rule.device_type,
+        max_area_m2=grid_rule.max_protected_area_m2,
+        max_spacing_m=max_spacing_m,
+        max_wall_dist_m=max_wall_dist_m,
+        min_wall_dist_m=min_wall_dist_m,
+        document=grid_rule.document,
+        clause=grid_rule.clause,
+        rule_status=grid_rule.status,
+        verification_status=grid_rule.status,
+        name=grid_rule.name,
+        source_url=grid_rule.source_url,
+        wall_rule_db_id=wall_rule.id if wall_rule is not None else None,
+        wall_rule_id=wall_rule.rule_id if wall_rule is not None else None,
+        wall_document=wall_rule.document if wall_rule is not None else None,
+        wall_clause=wall_rule.clause if wall_rule is not None else None,
+        wall_rule_status=wall_rule.status if wall_rule is not None else None,
+        clearance_rule_db_id=clearance_ref.id,
+        clearance_rule_id=clearance_ref.rule_id,
+        clearance_document=clearance_ref.document,
+        clearance_clause=clearance_ref.clause,
+        clearance_rule_status=clearance_ref.status,
+        min_wall_dist_source=min_source,
+    )
+
+
 def place_devices_from_rule(
     room_coords: list[tuple[float, float]],
     rule: RuleRecord,
     unit_scale_m: float | None = None,
     *,
     max_wall_distance_m: float | None = None,
+    min_wall_clearance_m: float | None = None,
+    rule_params: ResolvedDetectorRule | None = None,
 ) -> list[DevicePlacement]:
     """Розставити прилади так, щоб покрити ВСЮ площу приміщення (BIM-283).
 
-    Замість рідкої сітки, що лишала непокриті смуги біля стін і попередження,
-    система сама ставить стільки приладів і так їх розташовує, щоб кожна точка
-    площі була в межах радіуса покриття правила, а відстані (між приладами й до
-    стін) не перевищували норму — меншими бути можуть, більшими ніколи (правило
-    Олега). Контур неправильної форми (трикутний, Г-подібний, зі скошеними кутами
-    чи виступами) перевіряється за самим полігоном, а не за прямокутником навколо.
-
-    Відстані — лише з правил: ``rule`` задає максимальний крок (``value_kind`` =
-    ``max_grid_spacing_m``, з урахуванням площі захисту через
-    ``effective_grid_step_m``), ``max_wall_distance_m`` — максимальну відстань до
-    стіни (правило ``max_wall_distance_m``); якщо його не задано, береться
-    половина кроку — той самий запасний поріг, що й у перевірці BIM-77.
-
-    ``unit_scale_m`` — метрів в одній одиниці креслення (``drawings.unit_scale_m``):
-    відомий масштаб переводить норми в одиниці точно, без нього лишається стара
-    евристика для DXF у міліметрах.
+    Для точкових димових/теплових сповіщувачів (``smoke_detector``,
+    ``heat_detector``, або загальний виклик без ``device_type``) використовує
+    єдиний рушій ``place_detectors_for_coverage`` (орієнтована симетрична сітка
+    за ``minimum_rotated_rectangle`` → жадібне розширення з line-of-sight →
+    відсіювання зайвих приладів → самоперевірка через ``evaluate_coverage``).
+    Для оповіщувачів (``sounder``) поведінка лишається незмінною.
     """
     if rule.value_kind != "max_grid_spacing_m":
         raise ValueError(
@@ -429,21 +524,61 @@ def place_devices_from_rule(
     step_m = effective_grid_step_m(rule)
     if grid_spacing_m <= 0 or step_m <= 0:
         raise ValueError("Rule value must be > 0")
-    r_cov_m = step_m * math.sqrt(2.0) / 2.0
 
     if max_wall_distance_m is not None and max_wall_distance_m > 0:
         wall_m = float(max_wall_distance_m)
     else:
         wall_m = grid_spacing_m / 2.0
 
-    # Крок осі: мінімум із кроку покриття та подвоєної відстані до стіни, із
-    # запасом _COVERAGE_SAFETY. Так виконуються всі перевірки BIM-77 одразу:
-    # крок MST ≤ норми, покриття (клітина ≤ step), відстань до стіни ≤ норми.
-    # Та сама формула — у coverage_axis_spacing_m, яку використовує й оцінка
-    # надлишку в findings, щоб повне покриття не позначалося як надлишок.
     axis_spacing_m = coverage_axis_spacing_m(rule, max_wall_distance_m)
-
     units_per_m = _meter_to_unit_scale(polygon, axis_spacing_m, unit_scale_m)
+
+    # Point-type smoke/heat detectors (and generic calls without sounder type)
+    # use the unified coverage engine with LOS clipping and safe wall clearance.
+    if rule.device_type in ("", "smoke_detector", "heat_detector"):
+        effective_params = rule_params or ResolvedDetectorRule(
+            db_id=rule.id,
+            rule_id=rule.rule_id or rule.id,
+            device_type=rule.device_type or "smoke_detector",
+            max_area_m2=rule.max_protected_area_m2,
+            max_spacing_m=grid_spacing_m,
+            max_wall_dist_m=wall_m,
+            min_wall_dist_m=(
+                float(min_wall_clearance_m)
+                if min_wall_clearance_m is not None
+                else DEFAULT_MIN_WALL_CLEARANCE_M
+            ),
+            document=rule.document,
+            clause=rule.clause,
+            rule_status=rule.status,
+            verification_status=rule.status,
+            name=rule.name,
+            source_url=rule.source_url,
+        )
+        poly_m = normalize_polygon(scale_polygon_to_meters(polygon, 1.0 / units_per_m))
+        if poly_m is None:
+            raise ValueError("Invalid or empty room polygon")
+        pts_m, _cov, _warns = place_detectors_for_coverage(poly_m, effective_params)
+        devices = [
+            DevicePlacement(
+                x=float(x * units_per_m),
+                y=float(y * units_per_m),
+                rule_id=rule.id,
+            )
+            for (x, y) in pts_m
+            if polygon.buffer(1e-6 * units_per_m).covers(
+                Point(x * units_per_m, y * units_per_m)
+            )
+        ]
+        if not devices:
+            rep = polygon.representative_point()
+            if not polygon.covers(rep):
+                raise ValueError("Unable to place fallback device inside room polygon")
+            devices = [DevicePlacement(x=float(rep.x), y=float(rep.y), rule_id=rule.id)]
+        return devices
+
+    # Non-detector devices (e.g. sounders) keep their existing grid placement.
+    r_cov_m = step_m * math.sqrt(2.0) / 2.0
     spacing = axis_spacing_m * units_per_m
     r_cov = r_cov_m * units_per_m
     wall = wall_m * units_per_m
@@ -551,6 +686,8 @@ class PlacementOutcome:
     reason: str | None = None
     rule: RuleRecord | None = None
     devices: list[DevicePlacement] = field(default_factory=list)
+    coverage_ratio: float | None = None
+    warnings: list[str] = field(default_factory=list)
 
 
 def row_coords(row: Mapping[str, Any]) -> list[tuple[float, float]]:
@@ -853,8 +990,7 @@ def place_targets(
 
 
 def _room_type_is_unset(room_type: str | None) -> bool:
-    normalized = (room_type or "").strip().casefold()
-    return not normalized or normalized in UNSET_ROOM_TYPE_CODES
+    return is_room_type_unset(room_type)
 
 
 def detector_device_type_for_room(
@@ -966,18 +1102,53 @@ def place_detector_targets(
             )
             continue
 
-        try:
-            devices = place_devices_from_rule(
-                target.coords,
-                decision.rule,
-                unit_scale_m=unit_scale_m,
-                max_wall_distance_m=_wall_distance_m(
-                    rules,
-                    device_type=decision.rule.device_type,
-                    room_type=target.room_type,
-                    height_m=target.height_m,
-                ),
+        wall_rule = (
+            select_rule_for_room(
+                rules,
+                device_type=decision.rule.device_type,
+                room_type=target.room_type,
+                room_height_m=target.height_m,
+                value_kind="max_wall_distance_m",
             )
+            if target.height_m is not None and target.height_m > 0
+            else None
+        )
+        rule_params = build_resolved_detector_rule(
+            rules,
+            grid_rule=decision.rule,
+            wall_rule=wall_rule,
+            room_type=target.room_type,
+            height_m=target.height_m,
+        )
+        try:
+            poly = Polygon(target.coords)
+            if poly.is_empty or not poly.is_valid:
+                repaired = normalize_polygon(target.coords)
+                if repaired is None:
+                    raise ValueError("Invalid or empty room polygon")
+                poly = (
+                    repaired
+                    if isinstance(repaired, Polygon)
+                    else max(repaired.geoms, key=lambda g: g.area)
+                )
+            axis_spacing_m = coverage_axis_spacing_m(
+                decision.rule, rule_params.max_wall_dist_m
+            )
+            units_per_m = _meter_to_unit_scale(poly, axis_spacing_m, unit_scale_m)
+            poly_m = normalize_polygon(scale_polygon_to_meters(poly, 1.0 / units_per_m))
+            if poly_m is None:
+                raise ValueError("Invalid or empty room polygon")
+            pts_m, coverage, warnings = place_detectors_for_coverage(
+                poly_m, rule_params
+            )
+            devices = [
+                DevicePlacement(
+                    x=float(x * units_per_m),
+                    y=float(y * units_per_m),
+                    rule_id=decision.rule.id,
+                )
+                for (x, y) in pts_m
+            ]
         except ValueError:
             outcomes.append(
                 PlacementOutcome(
@@ -989,7 +1160,14 @@ def place_detector_targets(
             )
             continue
         outcomes.append(
-            PlacementOutcome(target, PLACED, rule=decision.rule, devices=list(devices))
+            PlacementOutcome(
+                target,
+                PLACED,
+                rule=decision.rule,
+                devices=list(devices),
+                coverage_ratio=round(coverage.coverage_ratio, 4),
+                warnings=warnings,
+            )
         )
     return outcomes
 
@@ -998,7 +1176,7 @@ def describe_outcome(outcome: PlacementOutcome) -> dict[str, Any]:
     """Результат розміщення для відповіді API (POST /drawings/{id}/place)."""
     target = outcome.target
     rule = outcome.rule
-    return {
+    payload: dict[str, Any] = {
         "room_id": target.room_id,
         "zone_id": target.zone_id,
         "name": target.room_name,
@@ -1009,6 +1187,8 @@ def describe_outcome(outcome: PlacementOutcome) -> dict[str, Any]:
         "status": outcome.status,
         "reason": outcome.reason,
         "device_count": len(outcome.devices),
+        "coverage_ratio": outcome.coverage_ratio,
+        "warnings": list(outcome.warnings),
         "rule": None
         if rule is None
         else {
@@ -1023,6 +1203,7 @@ def describe_outcome(outcome: PlacementOutcome) -> dict[str, Any]:
             "verification_status": rule.status,
         },
     }
+    return payload
 
 
 def summarize_outcomes(outcomes: Sequence[PlacementOutcome]) -> dict[str, Any]:
@@ -1053,4 +1234,20 @@ def summarize_outcomes(outcomes: Sequence[PlacementOutcome]) -> dict[str, Any]:
         "placement_status": placement_status,
         "device_count": sum(len(outcome.devices) for outcome in outcomes),
         "skipped": skipped,
+        "rooms": [
+            {
+                "room_id": outcome.target.room_id,
+                "zone_id": outcome.target.zone_id,
+                "name": outcome.target.room_name,
+                "zone_name": outcome.target.zone_name,
+                "scope": outcome.target.scope,
+                "rule_id": outcome.rule.rule_id if outcome.rule is not None else None,
+                "device_count": len(outcome.devices),
+                "coverage_ratio": outcome.coverage_ratio,
+                "status": outcome.status,
+                "reason": outcome.reason,
+                "warnings": list(outcome.warnings),
+            }
+            for outcome in outcomes
+        ],
     }

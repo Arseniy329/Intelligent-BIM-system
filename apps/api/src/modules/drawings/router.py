@@ -57,6 +57,7 @@ from src.modules.placement.service import (
     build_placement_targets,
     describe_outcome,
     detector_device_type_for_room,
+    is_room_type_unset,
     place_detector_targets,
     place_targets,
     select_rule_for_room,
@@ -957,10 +958,7 @@ async def get_drawing_detail(
                     if height_val is None or height_val <= 0:
                         rule_status = "insufficient_data"
                         rule_reason = "Не введено висоту"
-                    elif not r.get("type") or str(r.get("type")).strip() in {
-                        "",
-                        "unknown",
-                    }:
+                    elif is_room_type_unset(r.get("type")):
                         rule_status = "insufficient_data"
                         rule_reason = "Не обрано тип приміщення"
                     else:

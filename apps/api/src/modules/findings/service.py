@@ -24,6 +24,13 @@ from src.contracts.generated import Finding, FindingRuleStatus, FindingSeverity
 from src.contracts.norms import is_disallowed_document
 from src.modules.drawings.access import all_rows
 from src.modules.drawings.service import stored_unit_scale_m
+from src.modules.placement.coverage import (
+    COVERAGE_TOLERANCE_MIN_M2,
+    COVERAGE_TOLERANCE_RATIO,
+    evaluate_coverage,
+    is_room_type_unset,
+    normalize_room_type,
+)
 from src.modules.placement.manual_call_points import (
     ROUTE_UNCONFIRMED,
     CallPointRoom,
@@ -46,18 +53,17 @@ from src.modules.placement.service import (
     _shoelace_area,
     _valid_shape,
     build_placement_targets,
+    build_resolved_detector_rule,
     coverage_axis_spacing_m,
+    detector_device_type_for_room,
     effective_grid_step_m,
+    resolve_min_wall_clearance,
     row_coords,
     row_height_m,
     select_rule_for_room,
 )
 
 logger = logging.getLogger(__name__)
-
-DEFAULT_MIN_WALL_CLEARANCE_M = 0.5
-COVERAGE_TOLERANCE_MIN_M2 = 0.05
-COVERAGE_TOLERANCE_RATIO = 0.005
 
 _DEVICE_TYPE_LABELS_UK: dict[str, str] = {
     "smoke_detector": "димових сповіщувачів",
@@ -550,6 +556,7 @@ def _maybe_unverified_finding(
         document=doc,
         clause=clause,
         rule_status=rule_status,
+        details={"ruleCode": rule.rule_id} if rule.rule_id else None,
     )
 
 
@@ -696,29 +703,15 @@ def _resolve_min_wall_clearance(
     wall_rule: RuleRecord | None,
     grid_rule: RuleRecord,
 ) -> tuple[float, RuleRecord]:
-    clearance_rule = select_rule_for_room(
+    value, ref_rule, _ = resolve_min_wall_clearance(
         rules,
         device_type=device_type,
         room_type=room_type,
-        room_height_m=height_m,
-        value_kind="min_wall_clearance_m",
+        height_m=height_m,
+        wall_rule=wall_rule,
+        grid_rule=grid_rule,
     )
-    if clearance_rule is not None:
-        return clearance_rule.threshold, clearance_rule
-
-    for candidate in (wall_rule, grid_rule):
-        if candidate is None:
-            continue
-        for row in rules:
-            if str(row.get("id") or "") != candidate.id:
-                continue
-            conditions = row.get("conditions")
-            if isinstance(conditions, Mapping):
-                raw_min = _parse_optional_float(conditions.get("min_wall_clearance_m"))
-                if raw_min is not None and raw_min > 0:
-                    return raw_min, candidate
-
-    return DEFAULT_MIN_WALL_CLEARANCE_M, wall_rule or grid_rule
+    return value, ref_rule
 
 
 def _evaluate_mcp_findings(
@@ -1112,6 +1105,33 @@ def _evaluate_sounder_for_target(
     return findings
 
 
+def _count_reflex_vertices(poly: Polygon) -> int:
+    """Count concave (reflex) vertices on exterior ring of ``poly``."""
+    coords = list(poly.exterior.coords)[:-1]
+    n = len(coords)
+    if n < 4:
+        return 0
+    # Determine signed area to normalize CW vs CCW winding.
+    signed_area2 = sum(
+        coords[i][0] * coords[(i + 1) % n][1] - coords[(i + 1) % n][0] * coords[i][1]
+        for i in range(n)
+    )
+    if abs(signed_area2) < 1e-9:
+        return 0
+    sign = 1.0 if signed_area2 > 0 else -1.0
+    reflex = 0
+    for i in range(n):
+        prev_pt = coords[(i - 1) % n]
+        cur_pt = coords[i]
+        next_pt = coords[(i + 1) % n]
+        ax, ay = cur_pt[0] - prev_pt[0], cur_pt[1] - prev_pt[1]
+        bx, by = next_pt[0] - cur_pt[0], next_pt[1] - cur_pt[1]
+        cross = ax * by - ay * bx
+        if sign * cross < -1e-6:
+            reflex += 1
+    return reflex
+
+
 def _evaluate_detector_target(
     *,
     drawing_uuid: UUID,
@@ -1129,6 +1149,10 @@ def _evaluate_detector_target(
 ) -> list[Finding]:
     findings: list[Finding] = []
     suffix = f" ({zone_label})" if zone_label else ""
+
+    # BIM-221: never pick an arbitrary/OFFICE rule for untyped rooms.
+    if is_room_type_unset(room_type):
+        return findings
 
     if height_m is None or height_m <= 0:
         findings.append(
@@ -1151,9 +1175,12 @@ def _evaluate_detector_target(
     if heat_devs and not smoke_devs:
         primary_type = "heat_detector"
         checked_devs = heat_devs
-    else:
+    elif smoke_devs:
         primary_type = "smoke_detector"
-        checked_devs = smoke_devs or heat_devs
+        checked_devs = smoke_devs
+    else:
+        primary_type = detector_device_type_for_room(valid_rules, room_type)
+        checked_devs = []
 
     grid_rule = select_rule_for_room(
         valid_rules,
@@ -1250,6 +1277,13 @@ def _evaluate_detector_target(
         if unverified_wall is not None:
             findings.append(unverified_wall)
 
+    rule_params = build_resolved_detector_rule(
+        valid_rules,
+        grid_rule=grid_rule,
+        wall_rule=wall_rule,
+        room_type=room_type,
+        height_m=height_m,
+    )
     rule_id, doc, clause, rule_status = _rule_ref(grid_rule)
 
     if not checked_devs:
@@ -1264,15 +1298,38 @@ def _evaluate_detector_target(
                 document=doc,
                 clause=clause,
                 rule_status=rule_status,
+                details={
+                    "ruleCode": rule_params.rule_id,
+                    "deviceCount": 0,
+                    "deviceType": primary_type,
+                },
             )
         )
         return findings
 
     pts = [(d.x_m, d.y_m) for d in checked_devs]
-    max_area = grid_rule.max_protected_area_m2
-    if max_area is not None and max_area > 0:
-        area_per_dev = target_area_m2 / len(pts)
-        if area_per_dev > max_area + 1e-6:
+    cov = evaluate_coverage(target_poly_m, pts, rule_params)
+    r_cov = cov.effective_radius_m
+    coverage_complete = cov.coverage_complete
+    max_area = rule_params.max_area_m2
+    step_m = effective_grid_step_m(grid_rule)
+
+    wall_ref_rule = wall_rule or grid_rule
+    clearance_ref_rule = (
+        select_rule_for_room(
+            valid_rules,
+            device_type=primary_type,
+            room_type=room_type,
+            room_height_m=height_m,
+            value_kind="min_wall_clearance_m",
+        )
+        or wall_ref_rule
+    )
+    c_id, c_doc, c_clause, c_status = _rule_ref(clearance_ref_rule)
+
+    for v in cov.violations:
+        if v.code == "area":
+            area_per_dev = float(v.details["areaPerDeviceM2"])
             findings.append(
                 _make_finding(
                     drawing_uuid=drawing_uuid,
@@ -1293,56 +1350,42 @@ def _evaluate_detector_target(
                     document=doc,
                     clause=clause,
                     rule_status=rule_status,
-                    details={
-                        "areaPerDeviceM2": round(area_per_dev, 2),
-                        "maxProtectedAreaM2": max_area,
-                    },
+                    details=dict(v.details),
                 )
             )
-
-    step_m = effective_grid_step_m(grid_rule)
-    r_cov = step_m * math.sqrt(2.0) / 2.0
-    covered_union = unary_union([ShapelyPoint(p).buffer(r_cov) for p in pts])
-    uncovered = target_poly_m.difference(covered_union)
-    coverage_complete = uncovered.is_empty or uncovered.area <= max(
-        COVERAGE_TOLERANCE_MIN_M2, target_area_m2 * COVERAGE_TOLERANCE_RATIO
-    )
-
-    if not coverage_complete:
-        max_uncov_dist = _max_distance_to_points(target_poly_m, pts)
-        findings.append(
-            _make_finding(
-                drawing_uuid=drawing_uuid,
-                key_parts=(
-                    "detector",
-                    "coverage",
-                    primary_type,
-                    room_id,
-                    zone_id or "",
-                ),
-                severity=FindingSeverity.critical,
-                message=(
-                    f"Неповне покриття приміщення{suffix} сповіщувачами: максимальна "
-                    f"відстань до сповіщувача {max_uncov_dist:.2f} м перевищує "
-                    f"допустимий радіус {r_cov:.2f} м (непокрита площа "
-                    f"{uncovered.area:.1f} м²)"
-                ),
-                room_id=room_id,
-                rule_id=rule_id,
-                document=doc,
-                clause=clause,
-                rule_status=rule_status,
-                details={
-                    "maxUncoveredDistanceM": round(max_uncov_dist, 3),
-                    "effectiveCoverageRadiusM": round(r_cov, 3),
-                    "uncoveredAreaM2": round(float(uncovered.area), 3),
-                },
+        elif v.code == "coverage":
+            max_uncov_dist = (
+                float(cov.max_uncovered_distance_m)
+                if math.isfinite(cov.max_uncovered_distance_m)
+                else _max_distance_to_points(target_poly_m, pts)
             )
-        )
-
-    if len(pts) >= 2:
-        max_edge = _max_mst_edge(pts, target_poly_m)
-        if max_edge > grid_rule.threshold + 1e-4:
+            findings.append(
+                _make_finding(
+                    drawing_uuid=drawing_uuid,
+                    key_parts=(
+                        "detector",
+                        "coverage",
+                        primary_type,
+                        room_id,
+                        zone_id or "",
+                    ),
+                    severity=FindingSeverity.critical,
+                    message=(
+                        f"Неповне покриття приміщення{suffix} сповіщувачами: "
+                        f"максимальна відстань до сповіщувача {max_uncov_dist:.2f} м "
+                        f"перевищує допустимий радіус {r_cov:.2f} м (непокрита площа "
+                        f"{cov.uncovered_area_m2:.1f} м²)"
+                    ),
+                    room_id=room_id,
+                    rule_id=rule_id,
+                    document=doc,
+                    clause=clause,
+                    rule_status=rule_status,
+                    details=dict(v.details),
+                )
+            )
+        elif v.code == "spacing":
+            max_edge = float(v.details["measuredSpacingM"])
             findings.append(
                 _make_finding(
                     drawing_uuid=drawing_uuid,
@@ -1364,21 +1407,37 @@ def _evaluate_detector_target(
                     document=doc,
                     clause=clause,
                     rule_status=rule_status,
-                    details={
-                        "measuredSpacingM": round(max_edge, 3),
-                        "maxGridSpacingM": grid_rule.threshold,
-                    },
+                    details=dict(v.details),
+                )
+            )
+        elif v.code == "min_wall_dist" and v.device_index is not None:
+            dev = checked_devs[v.device_index]
+            wall_dist = float(v.details["wallClearanceM"])
+            findings.append(
+                _make_finding(
+                    drawing_uuid=drawing_uuid,
+                    key_parts=("detector", "min_clearance", dev.id, room_id),
+                    severity=FindingSeverity.warning,
+                    message=(
+                        f"Порушено мінімальний відступ сповіщувача від стіни у "
+                        f"приміщенні{suffix}: "
+                        f"{wall_dist:.2f} м < {rule_params.min_wall_dist_m:g} м"
+                    ),
+                    room_id=room_id,
+                    device_id=dev.id,
+                    rule_id=c_id,
+                    document=c_doc,
+                    clause=c_clause,
+                    rule_status=c_status,
+                    details=dict(v.details),
                 )
             )
 
-    max_wall_threshold: float | None = None
-    wall_ref_rule = wall_rule or grid_rule
-    if wall_rule is not None:
-        max_wall_threshold = wall_rule.threshold
-    elif not coverage_complete:
-        max_wall_threshold = 0.5 * grid_rule.threshold
-
-    if max_wall_threshold is not None:
+    # Check perpendicular wall-segment distance only when disk coverage itself
+    # is incomplete so rooms fully covered by R_eff = max_wall_dist_m * sqrt(2)
+    # (e.g. 6x6 kitchen with 2 heat detectors) are not falsely flagged.
+    if not coverage_complete:
+        max_wall_threshold = rule_params.max_wall_dist_m
         max_wall_dist = _max_wall_segment_distance(target_poly_m, pts)
         if max_wall_dist > max_wall_threshold + 1e-4:
             w_id, w_doc, w_clause, w_status = _rule_ref(wall_ref_rule)
@@ -1404,66 +1463,25 @@ def _evaluate_detector_target(
                     clause=w_clause,
                     rule_status=w_status,
                     details={
+                        "ruleCode": wall_ref_rule.rule_id,
                         "maxWallDistanceM": round(max_wall_dist, 3),
                         "limitM": max_wall_threshold,
                     },
                 )
             )
 
-    min_clearance, clearance_ref_rule = _resolve_min_wall_clearance(
-        valid_rules,
-        device_type=primary_type,
-        room_type=room_type,
-        height_m=height_m,
-        wall_rule=wall_rule,
-        grid_rule=grid_rule,
-    )
-    if _max_inscribed_clearance(target_poly_m) >= min_clearance:
-        c_id, c_doc, c_clause, c_status = _rule_ref(clearance_ref_rule)
-        for dev in checked_devs:
-            wall_dist = _distance_to_boundary(target_poly_m, (dev.x_m, dev.y_m))
-            if wall_dist < min_clearance - 1e-4:
-                findings.append(
-                    _make_finding(
-                        drawing_uuid=drawing_uuid,
-                        key_parts=("detector", "min_clearance", dev.id, room_id),
-                        severity=FindingSeverity.warning,
-                        message=(
-                            f"Порушено мінімальний відступ сповіщувача від стіни у "
-                            f"приміщенні{suffix}: "
-                            f"{wall_dist:.2f} м < {min_clearance:g} м"
-                        ),
-                        room_id=room_id,
-                        device_id=dev.id,
-                        rule_id=c_id,
-                        document=c_doc,
-                        clause=c_clause,
-                        rule_status=c_status,
-                        details={
-                            "wallClearanceM": round(wall_dist, 3),
-                            "minWallClearanceM": min_clearance,
-                        },
-                    )
-                )
-
     if coverage_complete and len(pts) >= 2:
         min_area_per_det = (
             max_area if (max_area is not None and max_area > 0) else (step_m * step_m)
         )
         area_based = math.ceil(target_area_m2 / min_area_per_det)
-        # BIM-283: повне покриття з кроком ≤ норми вже змушує певну сітку, і для
-        # видовжених/великих приміщень їй потрібно БІЛЬШЕ приладів, ніж дає оцінка
-        # лише за площею (напр. 20×15 м, крок 9 м → сітка 3×2 = 6 проти
-        # ceil(300/80)+1 = 5). Тож «надлишок» рахуємо від максимуму площевої та
-        # геометричної (сітки покриття) оцінок — тим самим кроком, що й розміщення,
-        # — інакше коректне повне покриття хибно позначалося б як надлишок.
-        # Генуінну надмірність (прилади надто близько) ловить окремий поріг нижче.
         min_x, min_y, max_x, max_y = target_poly_m.bounds
-        axis_m = coverage_axis_spacing_m(grid_rule, max_wall_threshold)
+        axis_m = coverage_axis_spacing_m(grid_rule, rule_params.max_wall_dist_m)
         grid_based = max(1, math.ceil((max_x - min_x) / axis_m)) * max(
             1, math.ceil((max_y - min_y) / axis_m)
         )
-        expected_max_count = max(area_based, grid_based) + 1
+        reflex_allowance = _count_reflex_vertices(target_poly_m)
+        expected_max_count = max(area_based, grid_based) + 1 + reflex_allowance
         min_pair_dist = _min_pairwise_distance(pts)
         if len(pts) > expected_max_count or min_pair_dist < 0.5 * step_m - 1e-4:
             findings.append(
@@ -1488,6 +1506,7 @@ def _evaluate_detector_target(
                     clause=clause,
                     rule_status=rule_status,
                     details={
+                        "ruleCode": rule_params.rule_id,
                         "deviceCount": len(pts),
                         "expectedMaxCount": expected_max_count,
                         "minPairwiseDistanceM": round(min_pair_dist, 3),
@@ -1585,22 +1604,24 @@ def evaluate_drawing_findings(
         if not room_id:
             continue
         room_type_raw = room.get("type")
-        room_type = (
-            str(room_type_raw).strip() if isinstance(room_type_raw, str) else None
-        )
-        if not room_type or room_type.casefold() == "unknown":
+        if is_room_type_unset(
+            room_type_raw if isinstance(room_type_raw, str) else None
+        ):
             findings.append(
                 _make_finding(
                     drawing_uuid=drawing_uuid,
                     key_parts=("missing_type", room_id),
                     severity=FindingSeverity.insufficient_data,
-                    message="Не визначено тип приміщення",
+                    message=(
+                        "Не визначено тип приміщення (недостатньо даних): "
+                        "потрібно задати тип приміщення"
+                    ),
                     room_id=room_id,
                 )
             )
             effective_room_type: str | None = None
         else:
-            effective_room_type = room_type
+            effective_room_type = normalize_room_type(room_type_raw)
 
         if "confirmed" in room and room["confirmed"] is False:
             findings.append(
