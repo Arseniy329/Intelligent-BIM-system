@@ -17,6 +17,7 @@ import sys
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 from uuid import uuid4
 
 from shapely.geometry import Point, Polygon
@@ -29,6 +30,7 @@ from src.contracts.generated import FindingSeverity  # noqa: E402
 from src.modules.findings.service import evaluate_drawing_findings  # noqa: E402
 from src.modules.placement.coverage import (  # noqa: E402
     DEFAULT_MIN_WALL_CLEARANCE_M,
+    GeometryCheckError,
     ResolvedDetectorRule,
     evaluate_coverage,
     is_room_type_unset,
@@ -470,12 +472,16 @@ class TestCoverageAndAutoPlacement(unittest.TestCase):
         self.assertAlmostEqual(pts[0][1], 3.0, places=2)
         self.assertTrue(check.coverage_complete)
 
-    def test_6x6_kitchen_heat_places_2_detectors(self) -> None:
+    def test_6x6_kitchen_heat_satisfies_independent_wall_rule(self) -> None:
+        # With explicit KITCHEN_HEAT_WALL_H_3_5 (max_wall_distance_m = 2.5 m)
+        # enforced independently of R_eff disk coverage, a 6x6 room needs 2x2 = 4
+        # detectors so perpendicular distance to every wall is 1.5 <= 2.5 m.
         pts, check = self._place_and_check(_rect(6, 6), room_type="kitchen")
-        self.assertEqual(len(pts), 2)
+        self.assertEqual(len(pts), 4)
         self.assertTrue(check.coverage_complete)
         self.assertLessEqual(check.area_per_detector_m2 or 0.0, 25.0)
         self.assertLessEqual(check.max_spacing_measured_m, 5.0 + 1e-4)
+        self.assertLessEqual(check.max_wall_segment_distance_m, 2.5 + 1e-4)
 
     def test_5x18_smoke_oleg_case_places_2_detectors(self) -> None:
         pts, check = self._place_and_check(_rect(5, 18), room_type="office")
@@ -753,7 +759,9 @@ class TestBIM258SyntheticBuildings(unittest.TestCase):
         self.assertEqual(len(by_id["r101"].devices), 1)
         self.assertEqual(by_id["r102"].status, PLACED)
         self.assertEqual(by_id["r102"].rule.device_type, "heat_detector")
-        self.assertEqual(len(by_id["r102"].devices), 2)
+        # Independent max_wall_distance_m = 2.5 m on 6x6 kitchen requires 2x2 = 4
+        # (2 detectors at (1.5, 3) & (4.5, 3) are 3.0 m from top/bottom walls).
+        self.assertEqual(len(by_id["r102"].devices), 4)
         self.assertEqual(by_id["r103"].status, PLACED)
         self.assertEqual(len(by_id["r103"].devices), 1)
         self.assertEqual(by_id["r104"].status, INSUFFICIENT_DATA)
@@ -863,6 +871,314 @@ class TestBIM258SyntheticBuildings(unittest.TestCase):
         for rid in ("r301", "r302", "r303", "r304", "r305"):
             self.assertEqual(by_id[rid].status, PLACED)
         self._assert_zero_detector_violations(rooms, findings)
+
+
+class TestReviewBlockerRegressions(unittest.TestCase):
+    """Regression tests for the three [P1] reviewer blockers on aff393f."""
+
+    def setUp(self) -> None:
+        self.catalog = _seed_catalog()
+        self.drawing_id = str(uuid4())
+        self.smoke_rule = next(
+            r for r in self.catalog if r["rule_id"] == "SMOKE_GRID_HEIGHT_3_5"
+        )
+        self.kitchen_grid_rule = next(
+            r for r in self.catalog if r["rule_id"] == "KITCHEN_HEAT_GRID_H_3_5"
+        )
+        self.kitchen_wall_rule = next(
+            r for r in self.catalog if r["rule_id"] == "KITCHEN_HEAT_WALL_H_3_5"
+        )
+
+    def test_p1_difference_failure_never_reports_complete_coverage(self) -> None:
+        office = _room_row("o-diff", "Office", "office", 3.0, _rect(6, 6))
+        devices = [
+            {
+                "id": "d1",
+                "room_id": "o-diff",
+                "type": "smoke_detector",
+                "x": 3.0,
+                "y": 3.0,
+            },
+            {"id": "s1", "room_id": "o-diff", "type": "sounder", "x": 3.0, "y": 3.0},
+        ]
+
+        # Normal valid room passes cleanly.
+        clean = evaluate_drawing_findings(
+            drawing_id=self.drawing_id,
+            room_rows=[office],
+            device_rows=devices,
+            rule_rows=self.catalog,
+            unit_scale_m=1.0,
+        )
+        self.assertEqual(clean, [])
+
+        # Inject exception into poly.difference -> MUST NOT report 100% / clean pass.
+        # Omit sounder during fault injection so out-of-scope sounder code is not
+        # triggered by the global Polygon.difference patch.
+        detector_only = [devices[0]]
+        with patch.object(
+            Polygon, "difference", side_effect=RuntimeError("topology boom")
+        ):
+            params = _resolved_from_catalog(
+                self.catalog, room_type="office", height_m=3.0
+            )
+            cov = evaluate_coverage(_rect(6, 6), [(3.0, 3.0)], params)
+            self.assertTrue(cov.coverage_check_failed)
+            self.assertFalse(cov.coverage_complete)
+            self.assertEqual(cov.coverage_ratio, 0.0)
+            self.assertIsNotNone(cov.error)
+
+            findings = evaluate_drawing_findings(
+                drawing_id=self.drawing_id,
+                room_rows=[office],
+                device_rows=detector_only,
+                rule_rows=self.catalog,
+                unit_scale_m=1.0,
+                exits_available=False,
+                passages_available=False,
+            )
+
+        failed = [
+            f
+            for f in findings
+            if f.severity == FindingSeverity.insufficient_data
+            and "не вдалося перевірити покриття" in f.message.lower()
+        ]
+        self.assertEqual(len(failed), 1)
+        self.assertEqual(failed[0].ruleId, self.smoke_rule["id"])
+        self.assertEqual(
+            (failed[0].details or {}).get("ruleCode"), "SMOKE_GRID_HEIGHT_3_5"
+        )
+
+    def test_p1_double_los_shadow_wedge_failure_never_returns_unclipped_disk(
+        self,
+    ) -> None:
+        l_coords = [(0, 0), (15, 0), (15, 6), (6, 6), (6, 14), (0, 14)]
+        l_poly = Polygon(l_coords)
+        l_room = _room_row("l-los", "R303_LSHAPE_HALL", "hall", 3.0, l_coords)
+        devices = [
+            {
+                "id": "d1",
+                "room_id": "l-los",
+                "type": "smoke_detector",
+                "x": 12.0,
+                "y": 3.0,
+            },
+            {"id": "s1", "room_id": "l-los", "type": "sounder", "x": 12.0, "y": 3.0},
+        ]
+        params = _resolved_from_catalog(self.catalog, room_type="hall", height_m=3.0)
+
+        with patch(
+            "src.modules.placement.coverage.unary_union",
+            side_effect=RuntimeError("wedge union failed"),
+        ):
+            with self.assertRaises(GeometryCheckError):
+                visible_zone(l_poly, (12.0, 3.0), params.effective_coverage_radius_m)
+
+            cov = evaluate_coverage(l_poly, [(12.0, 3.0)], params)
+            self.assertTrue(cov.coverage_check_failed)
+            self.assertFalse(cov.coverage_complete)
+            self.assertEqual(cov.coverage_ratio, 0.0)
+
+            findings = evaluate_drawing_findings(
+                drawing_id=self.drawing_id,
+                room_rows=[l_room],
+                device_rows=devices,
+                rule_rows=self.catalog,
+                unit_scale_m=1.0,
+                exits_available=False,
+                passages_available=False,
+            )
+
+            outcomes = place_detector_targets(
+                build_placement_targets([l_room], []),
+                self.catalog,
+                unit_scale_m=1.0,
+            )
+
+        failed = [
+            f
+            for f in findings
+            if f.severity == FindingSeverity.insufficient_data
+            and "не вдалося перевірити покриття" in f.message.lower()
+        ]
+        self.assertEqual(len(failed), 1)
+        self.assertEqual(failed[0].ruleId, self.smoke_rule["id"])
+        self.assertEqual(
+            (failed[0].details or {}).get("ruleCode"), "SMOKE_GRID_HEIGHT_3_5"
+        )
+        self.assertEqual(outcomes[0].status, INSUFFICIENT_DATA)
+        self.assertEqual(outcomes[0].devices, [])
+        self.assertIsNone(outcomes[0].coverage_ratio)
+
+    def test_p1_unified_acceptance_10x8_single_detector_flagged_by_checker(
+        self,
+    ) -> None:
+        room = _room_row("r-10x8", "Office 10x8", "office", 3.0, _rect(10, 8))
+        sounder = {
+            "id": "s1",
+            "room_id": "r-10x8",
+            "type": "sounder",
+            "x": 5.0,
+            "y": 4.0,
+        }
+
+        # Negative: 1 centered detector at (5, 4) falls ~3.9 cm short of corners
+        # (6.403 > 6.364) and MUST fail BOTH evaluate_coverage default AND checker.
+        params = _resolved_from_catalog(self.catalog, room_type="office", height_m=3.0)
+        cov_one = evaluate_coverage(_rect(10, 8), [(5.0, 4.0)], params)
+        self.assertFalse(cov_one.coverage_complete)
+        self.assertTrue(any(v.code == "coverage" for v in cov_one.violations))
+
+        findings_one = evaluate_drawing_findings(
+            drawing_id=self.drawing_id,
+            room_rows=[room],
+            device_rows=[
+                {
+                    "id": "d1",
+                    "room_id": "r-10x8",
+                    "type": "smoke_detector",
+                    "x": 5.0,
+                    "y": 4.0,
+                },
+                sounder,
+            ],
+            rule_rows=self.catalog,
+            unit_scale_m=1.0,
+            exits_available=False,
+            passages_available=False,
+        )
+        cov_findings = [
+            f
+            for f in findings_one
+            if f.severity == FindingSeverity.critical
+            and "неповне покриття" in f.message.lower()
+        ]
+        self.assertEqual(len(cov_findings), 1)
+        self.assertEqual(cov_findings[0].ruleId, self.smoke_rule["id"])
+        self.assertEqual(
+            (cov_findings[0].details or {}).get("ruleCode"), "SMOKE_GRID_HEIGHT_3_5"
+        )
+
+        # Positive: 2 symmetric detectors at (2.5, 4) and (7.5, 4) pass cleanly.
+        findings_two = evaluate_drawing_findings(
+            drawing_id=self.drawing_id,
+            room_rows=[room],
+            device_rows=[
+                {
+                    "id": "d1",
+                    "room_id": "r-10x8",
+                    "type": "smoke_detector",
+                    "x": 2.5,
+                    "y": 4.0,
+                },
+                {
+                    "id": "d2",
+                    "room_id": "r-10x8",
+                    "type": "smoke_detector",
+                    "x": 7.5,
+                    "y": 4.0,
+                },
+                sounder,
+            ],
+            rule_rows=self.catalog,
+            unit_scale_m=1.0,
+        )
+        self.assertEqual(findings_two, [])
+
+    def test_p1_independent_max_wall_distance_enforced_even_when_disk_complete(
+        self,
+    ) -> None:
+        kitchen = _room_row("k-wall", "R102_KITCHEN", "kitchen", 3.0, _rect(6, 6))
+        sounder = {
+            "id": "s1",
+            "room_id": "k-wall",
+            "type": "sounder",
+            "x": 3.0,
+            "y": 3.0,
+        }
+        params = _resolved_from_catalog(self.catalog, room_type="kitchen", height_m=3.0)
+
+        # Counterexample: (1.5, 3) and (4.5, 3) cover the 6x6 disk (3.354 <= 3.536),
+        # yet perpendicular distance to top/bottom walls is 3.0 > 2.5 m.
+        two_pts = [(1.5, 3.0), (4.5, 3.0)]
+        cov_two = evaluate_coverage(_rect(6, 6), two_pts, params)
+        self.assertTrue(cov_two.coverage_complete)
+        self.assertGreater(cov_two.max_wall_segment_distance_m, 2.5)
+        self.assertTrue(any(v.code == "max_wall_dist" for v in cov_two.violations))
+
+        findings_two = evaluate_drawing_findings(
+            drawing_id=self.drawing_id,
+            room_rows=[kitchen],
+            device_rows=[
+                {
+                    "id": "h1",
+                    "room_id": "k-wall",
+                    "type": "heat_detector",
+                    "x": 1.5,
+                    "y": 3.0,
+                },
+                {
+                    "id": "h2",
+                    "room_id": "k-wall",
+                    "type": "heat_detector",
+                    "x": 4.5,
+                    "y": 3.0,
+                },
+                sounder,
+            ],
+            rule_rows=self.catalog,
+            unit_scale_m=1.0,
+            exits_available=False,
+            passages_available=False,
+        )
+        wall_findings = [
+            f
+            for f in findings_two
+            if f.severity == FindingSeverity.critical
+            and "відстань від стіни" in f.message.lower()
+        ]
+        self.assertEqual(len(wall_findings), 1)
+        self.assertEqual(wall_findings[0].ruleId, self.kitchen_wall_rule["id"])
+        self.assertEqual(
+            (wall_findings[0].details or {}).get("ruleCode"), "KITCHEN_HEAT_WALL_H_3_5"
+        )
+
+        # Positive: 2x2 grid satisfies disk coverage AND max_wall_distance_m <= 2.5.
+        four_pts = [(1.5, 1.5), (4.5, 1.5), (1.5, 4.5), (4.5, 4.5)]
+        cov_four = evaluate_coverage(_rect(6, 6), four_pts, params)
+        self.assertTrue(cov_four.coverage_complete)
+        self.assertLessEqual(cov_four.max_wall_segment_distance_m, 2.5 + 1e-4)
+        self.assertEqual(cov_four.violations, ())
+
+        findings_four = evaluate_drawing_findings(
+            drawing_id=self.drawing_id,
+            room_rows=[kitchen],
+            device_rows=[
+                {
+                    "id": f"h{i}",
+                    "room_id": "k-wall",
+                    "type": "heat_detector",
+                    "x": x,
+                    "y": y,
+                }
+                for i, (x, y) in enumerate(four_pts, start=1)
+            ]
+            + [sounder],
+            rule_rows=self.catalog,
+            unit_scale_m=1.0,
+            exits_available=False,
+            passages_available=False,
+        )
+        crit_or_wall = [
+            f
+            for f in findings_four
+            if f.severity == FindingSeverity.critical
+            or (
+                f.severity == FindingSeverity.warning and "відступ" in f.message.lower()
+            )
+        ]
+        self.assertEqual(crit_or_wall, [])
 
 
 if __name__ == "__main__":

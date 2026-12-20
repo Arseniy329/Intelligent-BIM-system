@@ -554,11 +554,18 @@ def place_devices_from_rule(
             verification_status=rule.status,
             name=rule.name,
             source_url=rule.source_url,
+            wall_rule_id=(
+                rule.rule_id or rule.id
+                if max_wall_distance_m is not None and max_wall_distance_m > 0
+                else None
+            ),
         )
         poly_m = normalize_polygon(scale_polygon_to_meters(polygon, 1.0 / units_per_m))
         if poly_m is None:
             raise ValueError("Invalid or empty room polygon")
-        pts_m, _cov, _warns = place_detectors_for_coverage(poly_m, effective_params)
+        pts_m, cov, _warns = place_detectors_for_coverage(poly_m, effective_params)
+        if cov.coverage_check_failed:
+            raise ValueError(cov.error or REASON_PLACEMENT_FAILED)
         devices = [
             DevicePlacement(
                 x=float(x * units_per_m),
@@ -1141,6 +1148,19 @@ def place_detector_targets(
             pts_m, coverage, warnings = place_detectors_for_coverage(
                 poly_m, rule_params
             )
+            if coverage.coverage_check_failed:
+                outcomes.append(
+                    PlacementOutcome(
+                        target,
+                        INSUFFICIENT_DATA,
+                        coverage.error or REASON_PLACEMENT_FAILED,
+                        rule=decision.rule,
+                        devices=[],
+                        coverage_ratio=None,
+                        warnings=warnings,
+                    )
+                )
+                continue
             devices = [
                 DevicePlacement(
                     x=float(x * units_per_m),

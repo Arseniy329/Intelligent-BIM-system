@@ -1328,7 +1328,32 @@ def _evaluate_detector_target(
     c_id, c_doc, c_clause, c_status = _rule_ref(clearance_ref_rule)
 
     for v in cov.violations:
-        if v.code == "area":
+        if v.code == "coverage_check_failed":
+            error_detail = str(v.details.get("error") or "помилка обчислення геометрії")
+            findings.append(
+                _make_finding(
+                    drawing_uuid=drawing_uuid,
+                    key_parts=(
+                        "detector",
+                        "coverage_check_failed",
+                        primary_type,
+                        room_id,
+                        zone_id or "",
+                    ),
+                    severity=FindingSeverity.insufficient_data,
+                    message=(
+                        f"Не вдалося перевірити покриття приміщення{suffix} "
+                        f"сповіщувачами (недостатньо даних): {error_detail}"
+                    ),
+                    room_id=room_id,
+                    rule_id=rule_id,
+                    document=doc,
+                    clause=clause,
+                    rule_status=rule_status,
+                    details=dict(v.details),
+                )
+            )
+        elif v.code == "area":
             area_per_dev = float(v.details["areaPerDeviceM2"])
             findings.append(
                 _make_finding(
@@ -1410,36 +1435,9 @@ def _evaluate_detector_target(
                     details=dict(v.details),
                 )
             )
-        elif v.code == "min_wall_dist" and v.device_index is not None:
-            dev = checked_devs[v.device_index]
-            wall_dist = float(v.details["wallClearanceM"])
-            findings.append(
-                _make_finding(
-                    drawing_uuid=drawing_uuid,
-                    key_parts=("detector", "min_clearance", dev.id, room_id),
-                    severity=FindingSeverity.warning,
-                    message=(
-                        f"Порушено мінімальний відступ сповіщувача від стіни у "
-                        f"приміщенні{suffix}: "
-                        f"{wall_dist:.2f} м < {rule_params.min_wall_dist_m:g} м"
-                    ),
-                    room_id=room_id,
-                    device_id=dev.id,
-                    rule_id=c_id,
-                    document=c_doc,
-                    clause=c_clause,
-                    rule_status=c_status,
-                    details=dict(v.details),
-                )
-            )
-
-    # Check perpendicular wall-segment distance only when disk coverage itself
-    # is incomplete so rooms fully covered by R_eff = max_wall_dist_m * sqrt(2)
-    # (e.g. 6x6 kitchen with 2 heat detectors) are not falsely flagged.
-    if not coverage_complete:
-        max_wall_threshold = rule_params.max_wall_dist_m
-        max_wall_dist = _max_wall_segment_distance(target_poly_m, pts)
-        if max_wall_dist > max_wall_threshold + 1e-4:
+        elif v.code == "max_wall_dist":
+            max_wall_dist = float(v.details["maxWallDistanceM"])
+            max_wall_threshold = float(v.details["limitM"])
             w_id, w_doc, w_clause, w_status = _rule_ref(wall_ref_rule)
             findings.append(
                 _make_finding(
@@ -1462,11 +1460,29 @@ def _evaluate_detector_target(
                     document=w_doc,
                     clause=w_clause,
                     rule_status=w_status,
-                    details={
-                        "ruleCode": wall_ref_rule.rule_id,
-                        "maxWallDistanceM": round(max_wall_dist, 3),
-                        "limitM": max_wall_threshold,
-                    },
+                    details=dict(v.details),
+                )
+            )
+        elif v.code == "min_wall_dist" and v.device_index is not None:
+            dev = checked_devs[v.device_index]
+            wall_dist = float(v.details["wallClearanceM"])
+            findings.append(
+                _make_finding(
+                    drawing_uuid=drawing_uuid,
+                    key_parts=("detector", "min_clearance", dev.id, room_id),
+                    severity=FindingSeverity.warning,
+                    message=(
+                        f"Порушено мінімальний відступ сповіщувача від стіни у "
+                        f"приміщенні{suffix}: "
+                        f"{wall_dist:.2f} м < {rule_params.min_wall_dist_m:g} м"
+                    ),
+                    room_id=room_id,
+                    device_id=dev.id,
+                    rule_id=c_id,
+                    document=c_doc,
+                    clause=c_clause,
+                    rule_status=c_status,
+                    details=dict(v.details),
                 )
             )
 

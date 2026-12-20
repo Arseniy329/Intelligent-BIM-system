@@ -43,7 +43,11 @@ _GEOM_EPS = 1e-9
 _DEDUPE_DIST_M = 0.1
 _VISIBILITY_BUFFER_M = 1e-3
 
-Polygonal = Polygon | MultiPolygon
+type Polygonal = Polygon | MultiPolygon
+
+
+class GeometryCheckError(RuntimeError):
+    """Raised when geometric coverage or LOS clipping cannot be verified."""
 
 
 @dataclass(frozen=True)
@@ -85,10 +89,17 @@ class ResolvedDetectorRule:
         """Grid-based effective radius: ``R_eff = max_wall_dist_m * sqrt(2)``."""
         return float(self.max_wall_dist_m) * math.sqrt(2.0)
 
+    @property
+    def has_wall_rule(self) -> bool:
+        """True when an explicit ``max_wall_distance_m`` rule limit applies."""
+        return bool(self.wall_rule_db_id or self.wall_rule_id)
+
 
 @dataclass(frozen=True)
 class CoverageViolation:
-    code: str  # "missing" | "area" | "coverage" | "spacing" | "min_wall_dist"
+    # "missing" | "area" | "coverage" | "spacing" | "min_wall_dist"
+    # | "max_wall_dist" | "coverage_check_failed"
+    code: str
     details: dict[str, Any] = field(default_factory=dict)
     device_index: int | None = None
 
@@ -114,6 +125,9 @@ class CoverageResult:
     max_uncovered_distance_m: float
     violations: tuple[CoverageViolation, ...]
     safe_zone_empty: bool
+    max_wall_segment_distance_m: float = 0.0
+    coverage_check_failed: bool = False
+    error: str | None = None
 
 
 def normalize_room_type(room_type: str | None) -> str:
@@ -287,9 +301,14 @@ def visible_zone(
     try:
         disk = pt.buffer(radius_m, quad_segs=QUAD_SEGS).intersection(room_polygon)
     except Exception:  # noqa: BLE001
-        disk = pt.buffer(radius_m, quad_segs=QUAD_SEGS).intersection(
-            room_polygon.buffer(0)
-        )
+        try:
+            disk = pt.buffer(radius_m, quad_segs=QUAD_SEGS).intersection(
+                room_polygon.buffer(0)
+            )
+        except Exception as exc:  # noqa: BLE001
+            raise GeometryCheckError(
+                "Не вдалося обчислити зону покриття сповіщувача"
+            ) from exc
     if disk.is_empty:
         return Polygon()
 
@@ -330,8 +349,12 @@ def visible_zone(
         try:
             shadows = unary_union([w.buffer(0) for w in all_wedges])
             vis = disk.buffer(0).difference(shadows)
-        except Exception:  # noqa: BLE001
-            return disk
+            if not vis.is_valid:
+                vis = make_valid(vis)
+        except Exception as exc:  # noqa: BLE001
+            raise GeometryCheckError(
+                "Не вдалося виконати обрізання прямої видимості (LOS)"
+            ) from exc
 
     extracted = _extract_polygonal(vis)
     return extracted if extracted is not None else Polygon()
@@ -541,6 +564,54 @@ def _coverage_tolerance(room_area_m2: float) -> float:
     return max(COVERAGE_TOLERANCE_MIN_M2, room_area_m2 * COVERAGE_TOLERANCE_RATIO)
 
 
+def _max_wall_segment_distance(
+    poly: Polygonal,
+    points: Sequence[tuple[float, float]],
+) -> float:
+    """Maximum distance from any non-trivial exterior wall segment to a detector."""
+    if not points:
+        return math.inf
+    det_shapely = [Point(p) for p in points]
+    max_wall_dist = 0.0
+    for part in _iter_polygons(poly):
+        coords = list(part.exterior.coords)
+        for a, b in zip(coords, coords[1:], strict=False):
+            if math.hypot(b[0] - a[0], b[1] - a[1]) < 0.1:
+                continue
+            segment = LineString([a, b])
+            nearest = min(float(segment.distance(det)) for det in det_shapely)
+            if nearest > max_wall_dist:
+                max_wall_dist = nearest
+    return max_wall_dist
+
+
+def _farthest_vertex_info(
+    poly: Polygonal,
+    detectors: Sequence[tuple[float, float]],
+    r_eff: float,
+) -> tuple[tuple[float, float] | None, float, float]:
+    """Return ``(vertex, nearest_visible_dist, worst_excess_over_r_eff)``."""
+    if not detectors:
+        return None, math.inf, math.inf
+    worst_pt: tuple[float, float] | None = None
+    worst_dist = 0.0
+    worst_excess = 0.0
+    for part in _iter_polygons(poly):
+        for vx, vy in list(part.exterior.coords)[:-1]:
+            vis_dists = [
+                math.hypot(vx - dx, vy - dy)
+                for dx, dy in detectors
+                if _line_of_sight_clear(poly, (vx, vy), (dx, dy))
+            ]
+            nearest = min(vis_dists) if vis_dists else math.inf
+            excess = nearest - r_eff
+            if excess > worst_excess:
+                worst_excess = excess
+                worst_dist = nearest
+                worst_pt = (float(vx), float(vy))
+    return worst_pt, worst_dist, worst_excess
+
+
 def _max_corner_miss_m(
     poly: Polygonal,
     detectors: Sequence[tuple[float, float]],
@@ -554,22 +625,7 @@ def _max_corner_miss_m(
     centered detector falls 3.9 cm short of all four corners) are caught even
     when the sliver area is below the area tolerance.
     """
-    if not detectors:
-        return math.inf
-    worst_excess = 0.0
-    for part in _iter_polygons(poly):
-        rings = [list(part.exterior.coords)[:-1]]
-        for coords in rings:
-            for vx, vy in coords:
-                vis_dists = [
-                    math.hypot(vx - dx, vy - dy)
-                    for dx, dy in detectors
-                    if _line_of_sight_clear(poly, (vx, vy), (dx, dy))
-                ]
-                nearest = min(vis_dists) if vis_dists else math.inf
-                excess = nearest - r_eff
-                if excess > worst_excess:
-                    worst_excess = excess
+    _, _, worst_excess = _farthest_vertex_info(poly, detectors, r_eff)
     return worst_excess
 
 
@@ -580,7 +636,7 @@ def evaluate_coverage(
     *,
     tolerance_min_m2: float = COVERAGE_TOLERANCE_MIN_M2,
     tolerance_ratio: float = COVERAGE_TOLERANCE_RATIO,
-    strict_corners: bool = False,
+    strict_corners: bool = True,
     corner_tol_m: float = 0.015,
 ) -> CoverageResult:
     """Evaluate detector coverage, area, wall clearance, and spacing (pure).
@@ -631,23 +687,59 @@ def evaluate_coverage(
             safe_zone_empty=safe_zone_empty,
         )
 
-    vis_zones = [visible_zone(poly, p, r_eff) for p in pts]
-    non_empty_zones = [z for z in vis_zones if not z.is_empty]
-    if non_empty_zones:
-        covered_raw = unary_union(non_empty_zones)
-        if not covered_raw.is_valid:
-            covered_raw = make_valid(covered_raw)
-        covered_geom = _extract_polygonal(covered_raw) or Polygon()
-    else:
-        covered_geom = Polygon()
-
     try:
+        vis_zones = [visible_zone(poly, p, r_eff) for p in pts]
+        non_empty_zones = [z for z in vis_zones if not z.is_empty]
+        if non_empty_zones:
+            covered_raw = unary_union(non_empty_zones)
+            if not covered_raw.is_valid:
+                covered_raw = make_valid(covered_raw)
+            covered_geom = _extract_polygonal(covered_raw) or Polygon()
+        else:
+            covered_geom = Polygon()
+
         uncovered_raw = poly.difference(covered_geom)
         if not uncovered_raw.is_valid:
             uncovered_raw = make_valid(uncovered_raw)
         uncovered_geom = _extract_polygonal(uncovered_raw) or Polygon()
-    except Exception:  # noqa: BLE001
-        uncovered_geom = Polygon()
+    except Exception as exc:  # noqa: BLE001
+        error_msg = (
+            str(exc)
+            if isinstance(exc, GeometryCheckError)
+            else "Не вдалося обчислити геометрію покриття приміщення"
+        )
+        return CoverageResult(
+            room_polygon=poly,
+            detector_points=pts,
+            effective_radius_m=r_eff,
+            covered_geom=Polygon(),
+            uncovered_geom=poly,
+            room_area_m2=room_area_m2,
+            covered_area_m2=0.0,
+            uncovered_area_m2=room_area_m2,
+            coverage_ratio=0.0,
+            coverage_complete=False,
+            area_per_detector_m2=room_area_m2 / len(pts),
+            max_area_m2=rule_params.max_area_m2,
+            min_wall_dists_m=tuple(_distance_to_boundary(poly, p) for p in pts),
+            max_spacing_measured_m=0.0,
+            spacing_checked=False,
+            farthest_uncovered_point=None,
+            max_uncovered_distance_m=math.inf,
+            violations=(
+                CoverageViolation(
+                    code="coverage_check_failed",
+                    details={
+                        "ruleCode": rule_params.rule_id,
+                        "error": error_msg,
+                    },
+                ),
+            ),
+            safe_zone_empty=safe_zone_empty,
+            max_wall_segment_distance_m=_max_wall_segment_distance(poly, pts),
+            coverage_check_failed=True,
+            error=error_msg,
+        )
 
     uncovered_area_m2 = 0.0 if uncovered_geom.is_empty else float(uncovered_geom.area)
     covered_area_m2 = max(0.0, room_area_m2 - uncovered_area_m2)
@@ -655,10 +747,13 @@ def evaluate_coverage(
         1.0 if room_area_m2 <= 0 else min(1.0, max(0.0, covered_area_m2 / room_area_m2))
     )
     coverage_complete = uncovered_area_m2 <= tol_m2
+    corner_pt: tuple[float, float] | None = None
+    corner_dist = 0.0
     if strict_corners and coverage_complete:
         # Reject genuine corner misses (e.g. 10x8 m single detector = 3.9 cm short)
         # while ignoring ~2 mm discretization sagitta from quad_segs=32.
-        if _max_corner_miss_m(poly, pts, r_eff) > corner_tol_m:
+        corner_pt, corner_dist, corner_excess = _farthest_vertex_info(poly, pts, r_eff)
+        if corner_excess > corner_tol_m:
             coverage_complete = False
 
     violations: list[CoverageViolation] = []
@@ -683,6 +778,12 @@ def evaluate_coverage(
         farthest_pt, max_uncov_dist = _farthest_uncovered_point(
             poly, uncovered_geom, pts, tol_m2=tol_m2
         )
+        if corner_dist > max_uncov_dist or (
+            farthest_pt is None and corner_pt is not None
+        ):
+            max_uncov_dist = corner_dist
+            if farthest_pt is None:
+                farthest_pt = corner_pt
         violations.append(
             CoverageViolation(
                 code="coverage",
@@ -710,6 +811,23 @@ def evaluate_coverage(
                         "ruleCode": rule_params.rule_id,
                         "measuredSpacingM": round(max_spacing_measured, 3),
                         "maxGridSpacingM": rule_params.max_spacing_m,
+                    },
+                )
+            )
+
+    # Enforce max_wall_distance_m independently of disk coverage whenever an
+    # explicit wall_rule applies; otherwise enforce the spacing/2 fallback only
+    # when coverage is incomplete.
+    max_wall_seg_dist = _max_wall_segment_distance(poly, pts)
+    if rule_params.has_wall_rule or not coverage_complete:
+        if max_wall_seg_dist > rule_params.max_wall_dist_m + 1e-4:
+            violations.append(
+                CoverageViolation(
+                    code="max_wall_dist",
+                    details={
+                        "ruleCode": rule_params.wall_rule_id or rule_params.rule_id,
+                        "maxWallDistanceM": round(max_wall_seg_dist, 3),
+                        "limitM": rule_params.max_wall_dist_m,
                     },
                 )
             )
@@ -757,6 +875,9 @@ def evaluate_coverage(
         max_uncovered_distance_m=max_uncov_dist,
         violations=tuple(violations),
         safe_zone_empty=safe_zone_empty,
+        max_wall_segment_distance_m=max_wall_seg_dist,
+        coverage_check_failed=False,
+        error=None,
     )
 
 
@@ -996,7 +1117,7 @@ def _prune_redundant(
     n_min: int,
     tol_min_m2: float,
     tol_ratio: float,
-    strict_corners: bool = False,
+    strict_corners: bool = True,
 ) -> list[tuple[float, float]]:
     """Remove any detector whose removal keeps ``len >= n_min`` and 0 violations."""
     pts = list(points)
@@ -1076,9 +1197,11 @@ def place_detectors_for_coverage(
                 rule_params,
                 tolerance_min_m2=place_tol_min,
                 tolerance_ratio=place_tol_ratio,
-                strict_corners=True,
             )
-            if res.uncovered_area_m2 < best_partial_uncov:
+            if (
+                not res.coverage_check_failed
+                and res.uncovered_area_m2 < best_partial_uncov
+            ):
                 best_partial_uncov = res.uncovered_area_m2
                 best_partial = candidate
             continue
@@ -1089,8 +1212,9 @@ def place_detectors_for_coverage(
             rule_params,
             tolerance_min_m2=place_tol_min,
             tolerance_ratio=place_tol_ratio,
-            strict_corners=True,
         )
+        if res.coverage_check_failed:
+            continue
         if not res.violations:
             pruned = _prune_redundant(
                 poly,
@@ -1099,7 +1223,6 @@ def place_detectors_for_coverage(
                 n_min=n_min,
                 tol_min_m2=place_tol_min,
                 tol_ratio=place_tol_ratio,
-                strict_corners=True,
             )
             if len(pruned) < len(candidate):
                 final_res = evaluate_coverage(
@@ -1140,7 +1263,7 @@ def place_detectors_for_coverage(
             tolerance_min_m2=place_tol_min,
             tolerance_ratio=place_tol_ratio,
         )
-        if res.coverage_complete:
+        if res.coverage_check_failed or res.coverage_complete:
             break
         target_pt = res.farthest_uncovered_point
         if target_pt is None:
@@ -1164,7 +1287,9 @@ def place_detectors_for_coverage(
             tolerance_min_m2=place_tol_min,
             tolerance_ratio=place_tol_ratio,
         )
-        if after.uncovered_area_m2 <= tol_m2:
+        if after.coverage_check_failed:
+            break
+        if after.coverage_complete and after.uncovered_area_m2 <= tol_m2:
             break
         if after.uncovered_area_m2 >= res.uncovered_area_m2 - 1e-4:
             # No progress — avoid spinning up to max_detectors.
@@ -1187,7 +1312,8 @@ def place_detectors_for_coverage(
         tol_ratio=tolerance_ratio,
     )
 
-    # Phase 4: final self-verification with checker tolerance.
+    # Phase 4: final self-verification using the exact same acceptance policy
+    # as the compliance checker.
     final_res = evaluate_coverage(
         poly,
         detectors,
@@ -1214,6 +1340,7 @@ __all__ = [
     "UNSET_ROOM_TYPE_CODES",
     "CoverageResult",
     "CoverageViolation",
+    "GeometryCheckError",
     "ResolvedDetectorRule",
     "evaluate_coverage",
     "is_room_type_unset",
