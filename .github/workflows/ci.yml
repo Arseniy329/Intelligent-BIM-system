@@ -133,3 +133,11 @@ jobs:
           PGUSER: postgres
           PGPASSWORD: postgres
         run: bash supabase/tests/check_migrations.sh origin/main origin/dev
+
+      - name: Run 021 reconcile upgrade test
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: "5432"
+          PGUSER: postgres
+          PGPASSWORD: postgres
+        run: bash supabase/tests/test_reconcile_021.sh
