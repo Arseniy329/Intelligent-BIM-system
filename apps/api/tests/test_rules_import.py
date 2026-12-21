@@ -26,7 +26,13 @@ from src.core.auth import CurrentUser, get_current_user  # noqa: E402
 from src.infrastructure.supabase import get_supabase_client  # noqa: E402
 from src.main import app  # noqa: E402
 from src.modules.rules.import_service import parse_rules_csv  # noqa: E402
+from src.modules.rules.load_catalog import build_sql  # noqa: E402
 from tests.fakes import FakeTable, fake_supabase  # noqa: E402
+
+HEADER = (
+    "rule_id,name,device_type,document,clause,conditions,value,value_kind,"
+    "room_types,min_height_m,max_height_m,source_url,status,verification_status"
+)
 
 EXPECTED_RULE_IDS = {
     "SMOKE_GRID_HEIGHT_3_5",
@@ -229,6 +235,119 @@ class TestRulesImportEndpoint(unittest.TestCase):
         # лише валідний рядок дійшов до upsert
         self.assertEqual(len(self.rules_table.inserts), 1)
         self.assertEqual(self.rules_table.inserts[0]["rule_id"], "GOOD")
+
+
+def _csv(*rows: str) -> str:
+    return "\n".join([HEADER, *rows]) + "\n"
+
+
+class TestNonFiniteRejected(unittest.TestCase):
+    """P2a: NaN/Infinity не обходять валідацію й не доходять до upsert."""
+
+    def test_non_finite_numbers_and_conditions_rejected(self) -> None:
+        csv_text = _csv(
+            # валідний опорний рядок
+            "OKR,Назва,smoke_detector,ДБН,6.5,{},9,max_grid_spacing_m,,,3.5,"
+            "https://x,verified,verified",
+            # value = NaN (float('nan') проходив би value > 0)
+            "VN,Назва,smoke_detector,ДБН,6.5,{},NaN,max_grid_spacing_m,,,,"
+            "https://x,needs_review,needs_review",
+            # value = Infinity
+            "VI,Назва,smoke_detector,ДБН,6.5,{},Infinity,max_grid_spacing_m,,,,"
+            "https://x,needs_review,needs_review",
+            # min_height = NaN (min > max з NaN давав би False)
+            "HN,Назва,smoke_detector,ДБН,6.5,{},9,max_grid_spacing_m,,NaN,3.5,"
+            "https://x,needs_review,needs_review",
+            # NaN всередині conditions (json.loads приймає за замовчуванням)
+            'CN,Назва,smoke_detector,ДБН,6.5,{"a": NaN},9,max_grid_spacing_m,,,,'
+            "https://x,needs_review,needs_review",
+            # Infinity у вкладеному об'єкті conditions
+            'CI,Назва,smoke_detector,ДБН,6.5,{"a": {"b": Infinity}},9,'
+            "max_grid_spacing_m,,,,https://x,needs_review,needs_review",
+        )
+        result = parse_rules_csv(csv_text)
+        ok_ids = {r["rule_id"] for r in result.rows}
+        bad_ids = {e.rule_id for e in result.errors}
+        self.assertEqual(ok_ids, {"OKR"})
+        self.assertEqual(bad_ids, {"VN", "VI", "HN", "CN", "CI"})
+        # жодне не-скінченне значення не доходить до payload-ів
+        for row in result.rows:
+            self.assertTrue(row["value"] == row["value"])  # not NaN
+
+
+class TestFacpAccepted(unittest.TestCase):
+    """P2b: facp дозволений чинним CHECK -> парсер має його приймати."""
+
+    def test_facp_device_type_accepted(self) -> None:
+        csv_text = _csv(
+            "FACP_RULE,ПКП,facp,ДБН,7.1,{},1,,,,,https://x,needs_review,needs_review"
+        )
+        result = parse_rules_csv(csv_text)
+        self.assertEqual(result.errors, [])
+        self.assertEqual(result.rows[0]["device_type"], "facp")
+
+
+class TestApiAndBootstrapAgree(unittest.TestCase):
+    """P2b: обидва імпортери (API та bootstrap) приймають ОДНЕ й те саме.
+
+    Обидва шляхи використовують parse_rules_csv, тож на однакових CSV (включно з
+    facp, пробілами в room_types, невалідними conditions і NaN) вони дають той
+    самий набір прийнятих рядків і ті самі значення полів.
+    """
+
+    EDGE_CSV = _csv(
+        # facp + пробіли в room_types
+        "E_FACP,ПКП,facp,ДБН,7.1,{},1,, kitchen ; sleeping_room ,,,"
+        "https://x,needs_review,needs_review",
+        # валідний димовий
+        "E_SMOKE,Дим,smoke_detector,ДБН,6.5,{},9,max_grid_spacing_m,,,3.5,"
+        "https://x,verified,verified",
+        # невалідний conditions -> відхиляється обома
+        "E_BADJSON,Погане,smoke_detector,ДБН,6.5,{oops},9,max_grid_spacing_m,,,,"
+        "https://x,needs_review,needs_review",
+        # NaN у value -> відхиляється обома
+        "E_NAN,НаН,smoke_detector,ДБН,6.5,{},NaN,max_grid_spacing_m,,,,"
+        "https://x,needs_review,needs_review",
+    )
+
+    def setUp(self) -> None:
+        self.rules_table = FakeTable([])
+        self.supabase = fake_supabase({"rules": self.rules_table})
+        app.dependency_overrides[get_supabase_client] = lambda: self.supabase
+        app.dependency_overrides[get_current_user] = lambda: CurrentUser(
+            id="u-1", email="a@example.com", role="admin"
+        )
+        self.client = TestClient(app)
+
+    def tearDown(self) -> None:
+        app.dependency_overrides.clear()
+
+    def test_same_accepted_rows_and_values(self) -> None:
+        parsed = parse_rules_csv(self.EDGE_CSV)
+        accepted = {r["rule_id"] for r in parsed.rows}
+        rejected = {e.rule_id for e in parsed.errors}
+        self.assertEqual(accepted, {"E_FACP", "E_SMOKE"})
+        self.assertEqual(rejected, {"E_BADJSON", "E_NAN"})
+        # пробіли в room_types нормалізовано однаково
+        facp = next(r for r in parsed.rows if r["rule_id"] == "E_FACP")
+        self.assertEqual(facp["room_types"], ["kitchen", "sleeping_room"])
+
+        # Шлях API: upsert отримує рівно parse_rules_csv(.).rows
+        resp = self.client.post(
+            "/api/v1/rules/import",
+            content=self.EDGE_CSV.encode("utf-8"),
+            headers={"content-type": "text/csv"},
+        )
+        self.assertEqual(resp.status_code, 200, resp.text)
+        self.assertEqual(self.rules_table.inserts, parsed.rows)
+        self.assertEqual({e["rule_id"] for e in resp.json()["errors"]}, rejected)
+
+        # Шлях bootstrap: SQL будується з тих самих рядків і покриває ті самі rule_id
+        sql = build_sql(parsed.rows)
+        for rid in accepted:
+            self.assertIn(f"'{rid}'", sql)
+        for rid in rejected:
+            self.assertNotIn(f"'{rid}'", sql)
 
 
 if __name__ == "__main__":

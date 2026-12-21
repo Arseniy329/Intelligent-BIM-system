@@ -6,9 +6,10 @@
 CHECK-обмеження таблиці `rules` (міграція 005), щоб недопустимий рядок повертався
 як помилка по рядку, а не як 500 на вставці.
 
-Той самий парсер використовують і роутер (для API-імпорту), і перевірка
-еквівалентності (supabase/tests), тож «файл даних == поточні міграції» тестується
-на реальному коді імпорту.
+Той самий парсер використовують і роутер (для API-імпорту), і bootstrap каталогу
+(`load_catalog`, крок ініціалізації/CI), тож обидва шляхи приймають однаковий набір
+рядків. Числа мають бути скінченними (NaN/Infinity відхиляються, зокрема всередині
+conditions), а device_type — у чинному CHECK (включно з facp).
 """
 
 from __future__ import annotations
@@ -16,11 +17,20 @@ from __future__ import annotations
 import csv
 import io
 import json
+import math
 from dataclasses import dataclass, field
 from typing import Any
 
-# Дзеркало CHECK-обмежень таблиці rules (міграція 005_rule_catalog.sql).
-DEVICE_TYPES = {"smoke_detector", "heat_detector", "sounder", "manual_call_point"}
+# Дзеркало CHECK-обмежень таблиці rules (міграції 005 + 020/021: facp).
+# device_type має збігатися з чинним rules_device_type_check, щоб API та
+# bootstrap приймали той самий набір (включно з 'facp').
+DEVICE_TYPES = {
+    "smoke_detector",
+    "heat_detector",
+    "sounder",
+    "manual_call_point",
+    "facp",
+}
 VALUE_KINDS = {
     "max_grid_spacing_m",
     "max_protected_area_m2",
@@ -82,7 +92,29 @@ def _num(raw: str | None) -> float | None:
     text = _clean(raw)
     if text == "":
         return None
-    return float(text)  # ValueError обробляється викликачем
+    value = float(text)  # ValueError обробляється викликачем
+    if not math.isfinite(value):
+        # NaN/Infinity обходять перевірки виду value > 0 чи min <= max
+        # (порівняння з NaN завжди False), тож відхиляємо їх одразу.
+        raise ValueError("не скінченне число")
+    return value
+
+
+def _reject_non_finite(value: Any) -> None:
+    """Кидає ValueError, якщо у структурі є NaN/Infinity (на будь-якій глибині).
+
+    json.loads за замовчуванням приймає константи NaN/Infinity; такі значення
+    у conditions зламали б серіалізацію/запис у БД, тож відхиляємо їх тут.
+    """
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError("conditions містить NaN/Infinity")
+    elif isinstance(value, dict):
+        for item in value.values():
+            _reject_non_finite(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            _reject_non_finite(item)
 
 
 def _room_types(raw: str | None) -> list[str]:
@@ -138,24 +170,26 @@ def parse_rules_csv(text: str) -> ImportResult:
             messages.append(f"value_kind поза переліком: {value_kind}")
 
         value: float | None = None
+        value_bad = False
         try:
             value = _num(raw_row.get("value"))
         except ValueError:
-            messages.append("value має бути числом")
+            value_bad = True
+            messages.append("value має бути скінченним числом")
         if value is not None and value <= 0:
             messages.append("value має бути > 0")
-        elif value is None and "value має бути числом" not in messages:
+        elif value is None and not value_bad:
             messages.append("value обов'язковий")
 
         min_h = max_h = None
         try:
             min_h = _num(raw_row.get("min_height_m"))
         except ValueError:
-            messages.append("min_height_m має бути числом")
+            messages.append("min_height_m має бути скінченним числом")
         try:
             max_h = _num(raw_row.get("max_height_m"))
         except ValueError:
-            messages.append("max_height_m має бути числом")
+            messages.append("max_height_m має бути скінченним числом")
         if min_h is not None and max_h is not None and min_h > max_h:
             messages.append("min_height_m має бути <= max_height_m")
 
@@ -180,11 +214,24 @@ def parse_rules_csv(text: str) -> ImportResult:
         conditions_raw = _clean(raw_row.get("conditions"))
         if conditions_raw != "":
             try:
-                conditions = json.loads(conditions_raw)
+                # parse_constant відхиляє JSON-константи NaN/Infinity/-Infinity.
+                conditions = json.loads(
+                    conditions_raw,
+                    parse_constant=lambda _c: (_ for _ in ()).throw(
+                        ValueError("conditions містить NaN/Infinity")
+                    ),
+                )
             except json.JSONDecodeError:
                 messages.append("conditions має бути коректним JSON")
+            except ValueError as exc:
+                messages.append(str(exc))
         if not isinstance(conditions, dict):
             messages.append("conditions має бути JSON-об'єктом")
+        else:
+            try:
+                _reject_non_finite(conditions)
+            except ValueError as exc:
+                messages.append(str(exc))
 
         if messages:
             result.errors.append(
