@@ -1,0 +1,235 @@
+"""BIM-298: тести імпорту каталогу правил із CSV.
+
+Два рівні:
+  1. Еквівалентність даних: реальний supabase/data/rules.csv через реальний
+     парсер дає ті самі правила, що раніше сиділи в міграціях (кількість, ключові
+     значення й статуси — ті, що перевіряв assertions.sql).
+  2. API POST /api/v1/rules/import: лише адміністратор; валідні рядки upsert-яться;
+     некоректні повертаються як помилки по рядках і НЕ імпортуються.
+"""
+
+from __future__ import annotations
+
+import sys
+import unittest
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+API_DIR = Path(__file__).resolve().parent.parent
+REPO_ROOT = API_DIR.parent.parent
+RULES_CSV = REPO_ROOT / "supabase" / "data" / "rules.csv"
+if str(API_DIR) not in sys.path:
+    sys.path.insert(0, str(API_DIR))
+
+from src.core.auth import CurrentUser, get_current_user  # noqa: E402
+from src.infrastructure.supabase import get_supabase_client  # noqa: E402
+from src.main import app  # noqa: E402
+from src.modules.rules.import_service import parse_rules_csv  # noqa: E402
+from tests.fakes import FakeTable, fake_supabase  # noqa: E402
+
+EXPECTED_RULE_IDS = {
+    "SMOKE_GRID_HEIGHT_3_5",
+    "SMOKE_WALL_CLEARANCE",
+    "SOUNDER_GENERAL_LEVEL",
+    "SOUNDER_SLEEPING_ROOM_LEVEL",
+    "SMOKE_GRID_HEIGHT_3_5_6",
+    "SMOKE_GRID_HEIGHT_6_10",
+    "SMOKE_GRID_HEIGHT_10_12",
+    "SMOKE_WALL_HEIGHT_3_5_6",
+    "SMOKE_WALL_HEIGHT_6_10",
+    "SMOKE_WALL_HEIGHT_10_12",
+    "HEAT_GRID_HEIGHT_3_5",
+    "HEAT_GRID_HEIGHT_3_5_6",
+    "HEAT_GRID_HEIGHT_6_9",
+    "HEAT_WALL_HEIGHT_3_5",
+    "HEAT_WALL_HEIGHT_3_5_6",
+    "HEAT_WALL_HEIGHT_6_9",
+    "MANUAL_CALL_POINT_SPACING_DSTU",
+    "MANUAL_CALL_POINT_SPACING_DBN",
+    "SOUNDER_PLACEMENT_GENERAL",
+    "SOUNDER_PLACEMENT_SLEEPING_ROOM",
+    "KITCHEN_HEAT_GRID_H_3_5",
+    "KITCHEN_HEAT_WALL_H_3_5",
+    "KITCHEN_HEAT_GRID_H_3_5_6",
+    "KITCHEN_HEAT_WALL_H_3_5_6",
+}
+
+
+class TestRulesCsvEquivalence(unittest.TestCase):
+    """Файл даних відтворює те, що раніше було в міграціях."""
+
+    def setUp(self) -> None:
+        self.result = parse_rules_csv(RULES_CSV.read_text(encoding="utf-8"))
+        self.by_id = {r["rule_id"]: r for r in self.result.rows}
+
+    def test_parses_all_rules_without_errors(self) -> None:
+        self.assertEqual(self.result.errors, [])
+        self.assertEqual(len(self.result.rows), 24)
+        self.assertEqual(set(self.by_id), EXPECTED_RULE_IDS)
+
+    def test_height_rules_invariants(self) -> None:
+        # Ті самі інваріанти, що перевіряв assertions.sql (BIM-73).
+        heights = {
+            "SMOKE_GRID_HEIGHT_3_5_6",
+            "SMOKE_GRID_HEIGHT_6_10",
+            "SMOKE_GRID_HEIGHT_10_12",
+            "SMOKE_WALL_HEIGHT_3_5_6",
+            "SMOKE_WALL_HEIGHT_6_10",
+            "SMOKE_WALL_HEIGHT_10_12",
+            "HEAT_GRID_HEIGHT_3_5",
+            "HEAT_GRID_HEIGHT_3_5_6",
+            "HEAT_GRID_HEIGHT_6_9",
+            "HEAT_WALL_HEIGHT_3_5",
+            "HEAT_WALL_HEIGHT_3_5_6",
+            "HEAT_WALL_HEIGHT_6_9",
+        }
+        self.assertTrue(heights.issubset(set(self.by_id)))
+        for rid in ("HEAT_GRID_HEIGHT_6_9", "HEAT_WALL_HEIGHT_6_9"):
+            self.assertEqual(self.by_id[rid]["verification_status"], "needs_review")
+
+    def test_manual_call_point_values(self) -> None:
+        self.assertEqual(self.by_id["MANUAL_CALL_POINT_SPACING_DSTU"]["value"], 30)
+        self.assertEqual(self.by_id["MANUAL_CALL_POINT_SPACING_DBN"]["value"], 50)
+        for rid in ("MANUAL_CALL_POINT_SPACING_DSTU", "MANUAL_CALL_POINT_SPACING_DBN"):
+            self.assertEqual(self.by_id[rid]["device_type"], "manual_call_point")
+            self.assertEqual(self.by_id[rid]["verification_status"], "verified")
+
+    def test_sounder_placement_rules(self) -> None:
+        for rid in ("SOUNDER_PLACEMENT_GENERAL", "SOUNDER_PLACEMENT_SLEEPING_ROOM"):
+            self.assertEqual(self.by_id[rid]["device_type"], "sounder")
+            self.assertEqual(self.by_id[rid]["value_kind"], "max_grid_spacing_m")
+            self.assertEqual(self.by_id[rid]["verification_status"], "needs_review")
+        self.assertIn(
+            "sleeping_room", self.by_id["SOUNDER_PLACEMENT_SLEEPING_ROOM"]["room_types"]
+        )
+
+    def test_threshold_mirrors_value(self) -> None:
+        for row in self.result.rows:
+            self.assertEqual(row["threshold"], row["value"])
+
+
+class TestRulesImportValidation(unittest.TestCase):
+    """Валідатор повертає помилки по рядках, не ламаючись на всьому файлі."""
+
+    HEADER = (
+        "rule_id,name,device_type,document,clause,conditions,value,value_kind,"
+        "room_types,min_height_m,max_height_m,source_url,status,verification_status"
+    )
+
+    def _csv(self, *rows: str) -> str:
+        return "\n".join([self.HEADER, *rows]) + "\n"
+
+    def test_missing_column_fails_whole_file(self) -> None:
+        bad = "rule_id,name\nR1,n\n"
+        result = parse_rules_csv(bad)
+        self.assertFalse(result.ok)
+        self.assertEqual(result.rows, [])
+
+    def test_bad_rows_reported_valid_kept(self) -> None:
+        csv_text = self._csv(
+            # валідний
+            "OK_RULE,Назва,smoke_detector,ДБН,6.5,{},9,max_grid_spacing_m,,,3.5,"
+            "https://x,verified,verified",
+            # device_type поза переліком
+            "BAD_DEV,Назва,laser,ДБН,6.5,{},9,max_grid_spacing_m,,,,https://x,"
+            "needs_review,needs_review",
+            # value <= 0
+            "BAD_VAL,Назва,smoke_detector,ДБН,6.5,{},0,max_grid_spacing_m,,,,"
+            "https://x,needs_review,needs_review",
+            # verified без clause/source_url
+            "BAD_VERIFIED,Назва,smoke_detector,,,{},9,max_grid_spacing_m,,,,,"
+            "verified,verified",
+            # невалідний JSON у conditions
+            "BAD_JSON,Назва,smoke_detector,ДБН,6.5,{nope},9,max_grid_spacing_m,,,,"
+            "https://x,needs_review,needs_review",
+        )
+        result = parse_rules_csv(csv_text)
+        ok_ids = {r["rule_id"] for r in result.rows}
+        self.assertEqual(ok_ids, {"OK_RULE"})
+        bad_ids = {e.rule_id for e in result.errors}
+        self.assertEqual(bad_ids, {"BAD_DEV", "BAD_VAL", "BAD_VERIFIED", "BAD_JSON"})
+        self.assertEqual(result.total, 5)
+
+    def test_duplicate_rule_id_in_file(self) -> None:
+        csv_text = self._csv(
+            "DUP,Назва,smoke_detector,ДБН,6.5,{},9,max_grid_spacing_m,,,,https://x,"
+            "verified,verified",
+            "DUP,Назва2,smoke_detector,ДБН,6.5,{},8,max_grid_spacing_m,,,,https://x,"
+            "verified,verified",
+        )
+        result = parse_rules_csv(csv_text)
+        self.assertEqual(len(result.rows), 1)
+        self.assertEqual(len(result.errors), 1)
+        self.assertIn("дубльований", " ".join(result.errors[0].messages))
+
+
+class TestRulesImportEndpoint(unittest.TestCase):
+    """POST /api/v1/rules/import — доступ і поведінка."""
+
+    def setUp(self) -> None:
+        self.rules_table = FakeTable([])
+        self.supabase = fake_supabase({"rules": self.rules_table})
+        app.dependency_overrides[get_supabase_client] = lambda: self.supabase
+        self.client = TestClient(app)
+
+    def tearDown(self) -> None:
+        app.dependency_overrides.clear()
+
+    def _as(self, role: str) -> None:
+        app.dependency_overrides[get_current_user] = lambda: CurrentUser(
+            id="u-1", email="u@example.com", role=role
+        )
+
+    def _post(self, csv_text: str):
+        return self.client.post(
+            "/api/v1/rules/import",
+            content=csv_text.encode("utf-8"),
+            headers={"content-type": "text/csv"},
+        )
+
+    def test_engineer_forbidden(self) -> None:
+        self._as("engineer")
+        resp = self._post("rule_id\n")
+        self.assertEqual(resp.status_code, 403)
+        self.assertEqual(self.rules_table.inserts, [])
+
+    def test_admin_imports_full_catalog(self) -> None:
+        self._as("admin")
+        resp = self._post(RULES_CSV.read_text(encoding="utf-8"))
+        self.assertEqual(resp.status_code, 200, resp.text)
+        body = resp.json()
+        self.assertEqual(body["total"], 24)
+        self.assertEqual(body["imported"], 24)
+        self.assertEqual(body["failed"], 0)
+        self.assertEqual(body["errors"], [])
+        # upsert отримав усі 24 рядки, без легасі-колонки
+        self.assertEqual(len(self.rules_table.inserts), 24)
+        self.assertNotIn("id", self.rules_table.inserts[0])
+
+    def test_admin_bad_rows_return_per_row_errors(self) -> None:
+        self._as("admin")
+        header = (
+            "rule_id,name,device_type,document,clause,conditions,value,value_kind,"
+            "room_types,min_height_m,max_height_m,source_url,status,verification_status"
+        )
+        csv_text = (
+            header
+            + "\nGOOD,Назва,smoke_detector,ДБН,6.5,{},9,max_grid_spacing_m,,,3.5,"
+            "https://x,verified,verified"
+            + "\nBADV,Назва,smoke_detector,ДБН,6.5,{},-1,max_grid_spacing_m,,,,"
+            "https://x,needs_review,needs_review\n"
+        )
+        resp = self._post(csv_text)
+        self.assertEqual(resp.status_code, 200, resp.text)
+        body = resp.json()
+        self.assertEqual(body["imported"], 1)
+        self.assertEqual(body["failed"], 1)
+        self.assertEqual(body["errors"][0]["rule_id"], "BADV")
+        # лише валідний рядок дійшов до upsert
+        self.assertEqual(len(self.rules_table.inserts), 1)
+        self.assertEqual(self.rules_table.inserts[0]["rule_id"], "GOOD")
+
+
+if __name__ == "__main__":
+    unittest.main()

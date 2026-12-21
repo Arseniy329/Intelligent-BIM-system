@@ -21,36 +21,6 @@
 -- теплового замість димового для кухонь і точний пункт ДБН/ДСТУ ще треба підтвердити.
 -- Значення — ДАНІ: їх можна змінити в таблиці rules без зміни коду.
 
-insert into public.rules (
-  rule_id, name, device_type, document, clause, conditions,
-  threshold, value, value_kind, room_types, min_height_m, max_height_m,
-  source_url, status, verification_status
-)
-values
-('KITCHEN_HEAT_GRID_H_3_5',
- 'Крок сітки теплових сповіщувачів у кухнях, висота до 3,5 м',
- 'heat_detector', 'ДБН В.2.5-56:2014', 'Додаток Б, таблиця Б.2, п. Б.1.4',
- '{"max_protected_area_m2": 25,
-   "needs_review_note": "Вибір теплового замість димового для кухонь і точний пункт ДБН/ДСТУ — треба перевірити (BIM-256/BIM-234)"}'::jsonb,
- 5.0, 5.0, 'max_grid_spacing_m', array['kitchen'], null, 3.5,
- 'https://uas.gov.ua/national-fund-of-regulatory-documents/', 'needs_review', 'needs_review'),
-('KITCHEN_HEAT_WALL_H_3_5',
- 'Відстань від теплового сповіщувача до стіни в кухнях, висота до 3,5 м',
- 'heat_detector', 'ДБН В.2.5-56:2014', 'Додаток Б, таблиця Б.2',
- '{"min_wall_clearance_m": 0.5}'::jsonb,
- 2.5, 2.5, 'max_wall_distance_m', array['kitchen'], null, 3.5,
- 'https://uas.gov.ua/national-fund-of-regulatory-documents/', 'needs_review', 'needs_review'),
-('KITCHEN_HEAT_GRID_H_3_5_6',
- 'Крок сітки теплових сповіщувачів у кухнях, висота 3,5–6,0 м',
- 'heat_detector', 'ДБН В.2.5-56:2014', 'Додаток Б, таблиця Б.2, п. Б.1.4',
- '{"max_protected_area_m2": 20,
-   "needs_review_note": "Вибір теплового замість димового для кухонь — треба перевірити (BIM-256/BIM-234)"}'::jsonb,
- 4.5, 4.5, 'max_grid_spacing_m', array['kitchen'], 3.5, 6.0,
- 'https://uas.gov.ua/national-fund-of-regulatory-documents/', 'needs_review', 'needs_review'),
-('KITCHEN_HEAT_WALL_H_3_5_6',
- 'Відстань від теплового сповіщувача до стіни в кухнях, висота 3,5–6,0 м',
- 'heat_detector', 'ДБН В.2.5-56:2014', 'Додаток Б, таблиця Б.2',
- '{"min_wall_clearance_m": 0.5}'::jsonb,
- 2.0, 2.0, 'max_wall_distance_m', array['kitchen'], 3.5, 6.0,
- 'https://uas.gov.ua/national-fund-of-regulatory-documents/', 'needs_review', 'needs_review')
-on conflict (rule_id) do nothing;
+-- BIM-298: дані правил винесено з міграцій у окремий файл даних
+-- supabase/data/rules.csv; імпорт — через POST /api/v1/rules/import
+-- (лише адміністратор). Міграції більше не містять даних норм.

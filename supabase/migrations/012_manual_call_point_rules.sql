@@ -23,28 +23,6 @@
 -- conditions.mounting_height_m — висота від підлоги (інформаційно, на 2D-плані
 -- не використовується).
 
-insert into public.rules (
-  rule_id, name, device_type, document, clause, conditions,
-  threshold, value, value_kind, room_types, min_height_m, max_height_m,
-  source_url, status, verification_status
-)
-values
-('MANUAL_CALL_POINT_SPACING_DSTU',
- 'Максимальна відстань між ручними сповіщувачами (ДСТУ EN 54-14)',
- 'manual_call_point', 'ДСТУ EN 54-14:2021', 'п. 6.6',
- '{"place_at": ["exits", "evacuation_routes"],
-   "exit_offset_m": 1.0,
-   "mounting_height_m": {"min": 1.2, "max": 1.5},
-   "conflict": "Конфлікт №3 (BIM-169): ДБН В.2.5-56:2014, п. 7.2.15 — до 50 м"}'::jsonb,
- 30, 30, 'max_grid_spacing_m', '{}', null, null,
- 'https://uas.gov.ua/national-fund-of-regulatory-documents/692', 'verified', 'verified'),
-('MANUAL_CALL_POINT_SPACING_DBN',
- 'Максимальна відстань між ручними сповіщувачами (ДБН В.2.5-56)',
- 'manual_call_point', 'ДБН В.2.5-56:2014', 'п. 7.2.15',
- '{"place_at": ["exits", "evacuation_routes"],
-   "exit_offset_m": 1.0,
-   "mounting_height_m": {"value": 1.5, "tolerance": 0.1},
-   "conflict": "Конфлікт №3 (BIM-169): ДСТУ EN 54-14:2021, п. 6.6 — до 30 м"}'::jsonb,
- 50, 50, 'max_grid_spacing_m', '{}', null, null,
- 'https://uas.gov.ua/national-fund-of-regulatory-documents/692', 'verified', 'verified')
-on conflict (rule_id) do nothing;
+-- BIM-298: дані правил винесено з міграцій у окремий файл даних
+-- supabase/data/rules.csv; імпорт — через POST /api/v1/rules/import
+-- (лише адміністратор). Міграції більше не містять даних норм.
