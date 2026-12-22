@@ -100,6 +100,7 @@ const publicErrors: Record<string, string> = {
   "No fire safety rules available": "Правила розміщення недоступні. Зверніться до адміністратора.",
   "Drawing processing failed; reprocess before placement": "Остання обробка завершилася помилкою. Повторіть обробку перед розміщенням.",
   "Drawing processing failed; reprocess before confirming rooms": "Остання обробка завершилася помилкою. Повторіть обробку перед підтвердженням приміщень.",
+  "Drawing processing failed; reprocess before editing rooms": "Остання обробка завершилася помилкою. Повторіть обробку перед редагуванням приміщень.",
   "Drawing file upload is not completed": "Завантаження файлу не завершено. Завантажте DXF-файл ще раз.",
 };
 

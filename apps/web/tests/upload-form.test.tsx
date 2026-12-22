@@ -193,3 +193,55 @@ it("does not navigate when complete-upload fails with 409 (bytes not verified in
   expect(await screen.findByText(/Файл не підтверджено у сховищі/)).toBeVisible();
   expect(push).not.toHaveBeenCalled();
 });
+
+it("handles Supabase Storage HTTP 400 with body statusCode 409 (Duplicate) via complete-upload without overwrite", async () => {
+  upload.mockRejectedValueOnce(
+    new StorageUploadError("HTTP 400", 400, { storageStatusCode: 409, isDuplicate: true }),
+  );
+  completeUpload.mockResolvedValueOnce({ id: "example", status: "uploaded" });
+
+  render(<UploadForm />);
+  select(120);
+  fireEvent.click(submit());
+  await waitFor(() => expect(push).toHaveBeenCalledWith("/drawings/example"));
+
+  expect(create).toHaveBeenCalledTimes(1);
+  expect(completeUpload).toHaveBeenCalledWith("example", 120, expect.any(AbortSignal));
+});
+
+it("handles already-accepted replay (upload: null) without re-uploading bytes", async () => {
+  create.mockResolvedValueOnce({
+    drawing: { id: "example", status: "uploaded", storagePath: "u/a/plan.dxf" },
+    upload: null,
+  });
+  completeUpload.mockResolvedValueOnce({ id: "example", status: "uploaded" });
+
+  render(<UploadForm />);
+  select(120);
+  fireEvent.click(submit());
+  await waitFor(() => expect(push).toHaveBeenCalledWith("/drawings/example"));
+
+  expect(upload).not.toHaveBeenCalled();
+  expect(completeUpload).toHaveBeenCalledWith("example", 120, expect.any(AbortSignal));
+});
+
+it("supports New Web + Old API rollout (404 Not Found on /complete-upload after 2xx PUT) but rejects Drawing not found", async () => {
+  upload.mockResolvedValueOnce(undefined);
+  completeUpload.mockRejectedValueOnce(new ApiHttpError(404, "Not Found"));
+
+  const first = render(<UploadForm />);
+  select(120);
+  fireEvent.click(submit());
+  await waitFor(() => expect(push).toHaveBeenCalledWith("/drawings/example"));
+  first.unmount();
+
+  push.mockClear();
+  upload.mockResolvedValueOnce(undefined);
+  completeUpload.mockRejectedValueOnce(new ApiHttpError(404, "Drawing not found"));
+
+  render(<UploadForm />);
+  select(120);
+  fireEvent.click(submit());
+  expect(await screen.findByText(/Не вдалося створити запис креслення/)).toBeVisible();
+  expect(push).not.toHaveBeenCalled();
+});

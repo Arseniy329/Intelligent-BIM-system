@@ -1,21 +1,22 @@
 """BIM-300 / DR-02 regression tests for PR #88 review findings:
 
-1. P1 Upload lifecycle & recovery:
-   - POST /drawings creates status='pending' (never premature 'uploaded')
-   - Idempotent create via client_upload_id -> single drawing ID & storage_path
-   - POST /drawings/{id}/upload-url renews signed URL for the SAME drawing
-   - POST /drawings/{id}/complete-upload verifies bytes in Storage
-   - POST /drawings/{id}/process rejects pending drawings with 409
-2. P1 DR-02 stale rooms after failed reprocessing:
-   - Failed reprocess leaves old confirmed rooms in DB while status='error'
-   - Direct POST /place, POST /rooms/confirm, PATCH /rooms/{id} -> 409
-3. P2 Stable public error contract for /process:
-   - MemoryError -> 500 detail='MemoryError', persists error_message
-   - TimeoutError -> 504 detail='TimeoutError', persists error_message
-   - Unknown exception -> 500 generic detail (no leak), error_message=None
-   - Successful reprocess clears error_message
+1. P1 Upload immutability & recovery:
+   - Write-once signed URLs (never upsert) protect accepted originals
+   - Two distinct synthetic DXF files: stale URL / replay cannot overwrite
+     accepted bytes (SHA-256 verified) and replay returns upload=None
+   - Idempotent create via client_upload_id -> single drawing ID & path
+   - POST /drawings/{id}/upload-url renews URL for pending without bytes
+   - POST /drawings/{id}/complete-upload verifies Storage bytes (50 MiB)
+2. P1 Rollout compatibility (separate Web & API deploys):
+   - Old Web + New API: PUT without /complete-upload reconciles on GET/process
+   - Legacy status='uploaded' without Storage object demotes to pending
+3. P1 DR-02 stale rooms after failed reprocessing:
+   - Failed reprocess blocks /place, /rooms/confirm, PATCH/POST/DELETE rooms
+4. P2 Stable public error contract for /process:
+   - MemoryError / TimeoutError persist public codes; unknown hides details
 """
 
+import hashlib
 import os
 import sys
 import unittest
@@ -41,13 +42,30 @@ from tests.fakes import FakeTable, fake_supabase  # noqa: E402
 FIXTURES_DIR = API_DIR / "tests" / "fixtures" / "test_drawing_dxf"
 
 
-class _StatefulStorageBucket:
-    """In-memory Storage bucket supporting signed URLs, size checks, and download."""
+class _ImmutableStorageBucket:
+    """In-memory Storage bucket mirroring Supabase write-once signed uploads."""
 
     def __init__(self) -> None:
         self.objects: dict[str, bytes] = {}
         self.sizes: dict[str, int] = {}
-        self.signed_url_calls: list[tuple[str, dict | None]] = []
+        self.signed_url_calls: list[str] = []
+        self.signed_url_targets: dict[str, str] = {}
+
+    def put_via_signed_url(self, signed_url: str, data: bytes) -> tuple[int, dict]:
+        """Simulate Supabase Storage PUT (write-once; returns 400 + statusCode 409)."""
+        path = self.signed_url_targets[signed_url]
+        if path in self.objects or path in self.sizes:
+            return (
+                400,
+                {
+                    "statusCode": "409",
+                    "error": "Duplicate",
+                    "message": "The resource already exists",
+                },
+            )
+        self.objects[path] = data
+        self.sizes[path] = len(data)
+        return (200, {"Key": path})
 
     def put_bytes(self, path: str, data: bytes) -> None:
         self.objects[path] = data
@@ -56,10 +74,13 @@ class _StatefulStorageBucket:
     def put_virtual_size(self, path: str, size: int) -> None:
         self.sizes[path] = size
 
-    def create_signed_upload_url(self, path: str, options: dict | None = None) -> dict:
-        self.signed_url_calls.append((path, options))
+    def create_signed_upload_url(self, path: str) -> dict:
+        # Strict 1-arg signature: fails if caller attempts to pass upsert options.
+        self.signed_url_calls.append(path)
         seq = len(self.signed_url_calls)
-        return {"signedUrl": f"https://mock.supabase.co/upload/{seq}/{path}"}
+        url = f"https://mock.supabase.co/upload/{seq}/{path}"
+        self.signed_url_targets[url] = path
+        return {"signedUrl": url}
 
     def create_signed_url(self, path: str, expires_in: int) -> dict:
         return {
@@ -68,40 +89,63 @@ class _StatefulStorageBucket:
 
     def info(self, path: str) -> dict:
         if path not in self.sizes:
-            raise FileNotFoundError(path)
-        return {"name": path.rsplit("/", 1)[-1], "metadata": {"size": self.sizes[path]}}
+            raise FileNotFoundError(f"404 Object not found: {path}")
+        return {
+            "name": path.rsplit("/", 1)[-1],
+            "metadata": {"size": self.sizes[path]},
+        }
+
+    def list(self, folder: str, options: dict | None = None) -> list[dict]:
+        prefix = f"{folder}/" if folder else ""
+        search = (options or {}).get("search")
+        results: list[dict] = []
+        for path, size in self.sizes.items():
+            if not path.startswith(prefix):
+                continue
+            name = path[len(prefix) :]
+            if "/" in name:
+                continue
+            if search and name != search:
+                continue
+            results.append({"name": name, "metadata": {"size": size}})
+        return results
 
     def download(self, path: str) -> bytes:
         if path not in self.objects:
-            raise FileNotFoundError(path)
+            raise FileNotFoundError(f"404 Object not found: {path}")
         return self.objects[path]
 
 
 class _StatefulStorage:
-    def __init__(self, bucket: _StatefulStorageBucket) -> None:
+    def __init__(self, bucket: _ImmutableStorageBucket) -> None:
         self.bucket = bucket
 
-    def from_(self, _name: str) -> _StatefulStorageBucket:
+    def from_(self, _name: str) -> _ImmutableStorageBucket:
         return self.bucket
 
 
-class TestUploadLifecycleAndRecovery(unittest.TestCase):
+class TestUploadLifecycleImmutabilityAndRollout(unittest.TestCase):
     def setUp(self) -> None:
         self.user_id = str(uuid4())
         self.drawings = FakeTable([])
         self.rooms = FakeTable([])
         self.devices = FakeTable([])
         self.rules = FakeTable([])
-        self.bucket = _StatefulStorageBucket()
+        self.bucket = _ImmutableStorageBucket()
         self.sb = fake_supabase(
             {
                 "drawings": self.drawings,
                 "rooms": self.rooms,
                 "devices": self.devices,
                 "rules": self.rules,
+                "exits": FakeTable([]),
+                "passages": FakeTable([]),
+                "room_zones": FakeTable([]),
+                "findings": FakeTable([]),
             }
         )
         self.sb.storage = _StatefulStorage(self.bucket)
+        self._install_default_drawing_id()
 
         app.dependency_overrides.clear()
         app.dependency_overrides[get_current_user] = lambda: CurrentUser(
@@ -113,7 +157,7 @@ class TestUploadLifecycleAndRecovery(unittest.TestCase):
     def tearDown(self) -> None:
         app.dependency_overrides.clear()
 
-    def _insert_default_id(self) -> None:
+    def _install_default_drawing_id(self) -> None:
         orig_insert = self.drawings.insert
 
         def insert_with_defaults(payload):
@@ -127,10 +171,8 @@ class TestUploadLifecycleAndRecovery(unittest.TestCase):
 
         self.drawings.insert = insert_with_defaults  # type: ignore[method-assign]
 
-    def test_create_starts_pending_and_blocks_process_until_verified(self) -> None:
-        self._insert_default_id()
+    def test_create_starts_pending_and_enforces_50mib_boundary(self) -> None:
         attempt_id = str(uuid4())
-
         create_resp = self.client.post(
             "/api/v1/drawings",
             json={
@@ -147,7 +189,13 @@ class TestUploadLifecycleAndRecovery(unittest.TestCase):
         self.assertEqual(body["drawing"]["status"], "pending")
         self.assertEqual(len(self.drawings.rows), 1)
 
-        # Cannot process while still pending
+        # GET before PUT stays pending and hides source_download_url
+        detail = self.client.get(f"/api/v1/drawings/{drawing_id}")
+        self.assertEqual(detail.status_code, 200)
+        self.assertEqual(detail.json()["status"], "pending")
+        self.assertIsNone(detail.json()["source_download_url"])
+
+        # Cannot process while still pending without bytes
         proc_resp = self.client.post(f"/api/v1/drawings/{drawing_id}/process")
         self.assertEqual(proc_resp.status_code, 409)
 
@@ -159,7 +207,7 @@ class TestUploadLifecycleAndRecovery(unittest.TestCase):
         self.assertEqual(complete_missing.status_code, 409)
         self.assertEqual(self.drawings.rows[0]["status"], "pending")
 
-        # Exact 50 MiB + 1 byte is rejected
+        # 50 MiB + 1 byte is rejected
         self.bucket.put_virtual_size(storage_path, MAX_UPLOAD_FILE_SIZE_BYTES + 1)
         complete_oversized = self.client.post(
             f"/api/v1/drawings/{drawing_id}/complete-upload"
@@ -175,21 +223,29 @@ class TestUploadLifecycleAndRecovery(unittest.TestCase):
         )
         self.assertEqual(complete_exact.status_code, 200, complete_exact.text)
         self.assertEqual(complete_exact.json()["drawing"]["status"], "uploaded")
-        self.assertEqual(self.drawings.rows[0]["status"], "uploaded")
 
-        # Idempotent retry of complete-upload
+        # Idempotent retry of complete-upload verifies matching size
         complete_again = self.client.post(
             f"/api/v1/drawings/{drawing_id}/complete-upload",
             json={"expected_size_bytes": MAX_UPLOAD_FILE_SIZE_BYTES},
         )
         self.assertEqual(complete_again.status_code, 200)
-        self.assertEqual(complete_again.json()["drawing"]["status"], "uploaded")
 
-    def test_idempotent_create_and_upload_url_refresh_keep_single_drawing(self) -> None:
-        self._insert_default_id()
+        # Mismatched expected size on already-uploaded drawing is rejected
+        complete_mismatch = self.client.post(
+            f"/api/v1/drawings/{drawing_id}/complete-upload",
+            json={"expected_size_bytes": 1234},
+        )
+        self.assertEqual(complete_mismatch.status_code, 409)
+
+    def test_accepted_original_is_immutable_across_two_different_dxfs(self) -> None:
+        """Two synthetic DXFs: stale URL & replay cannot overwrite accepted bytes."""
+        dxf_a = (FIXTURES_DIR / "01_simple_rooms_mm.dxf").read_bytes()
+        dxf_b = (FIXTURES_DIR / "02_cafe_office_plan_mm.dxf").read_bytes()
+        hash_a = hashlib.sha256(dxf_a).hexdigest()
+        self.assertNotEqual(hash_a, hashlib.sha256(dxf_b).hexdigest())
+
         attempt_id = str(uuid4())
-
-        # First create (imagine client got 504 after server committed)
         first = self.client.post(
             "/api/v1/drawings",
             json={
@@ -199,9 +255,35 @@ class TestUploadLifecycleAndRecovery(unittest.TestCase):
             },
         )
         self.assertEqual(first.status_code, 200)
+        drawing_id = first.json()["drawing"]["id"]
+        storage_path = first.json()["upload"]["path"]
+        first_signed_url = first.json()["upload"]["url"]
 
-        # Retry create with same client_upload_id -> exact same drawing & path
-        second = self.client.post(
+        # Refresh signed URL while pending (before any bytes uploaded) -> same ID/path
+        refreshed = self.client.post(f"/api/v1/drawings/{drawing_id}/upload-url")
+        self.assertEqual(refreshed.status_code, 200)
+        self.assertEqual(refreshed.json()["drawing"]["id"], drawing_id)
+        self.assertEqual(refreshed.json()["upload"]["path"], storage_path)
+        second_signed_url = refreshed.json()["upload"]["url"]
+
+        # Upload DXF A via refreshed URL -> complete -> process
+        put_status, _ = self.bucket.put_via_signed_url(second_signed_url, dxf_a)
+        self.assertEqual(put_status, 200)
+
+        done = self.client.post(
+            f"/api/v1/drawings/{drawing_id}/complete-upload",
+            json={"expected_size_bytes": len(dxf_a)},
+        )
+        self.assertEqual(done.status_code, 200)
+        self.assertEqual(done.json()["drawing"]["status"], "uploaded")
+
+        proc = self.client.post(f"/api/v1/drawings/{drawing_id}/process")
+        self.assertEqual(proc.status_code, 200, proc.text)
+        rooms_after_a = len(self.rooms.rows)
+        self.assertGreater(rooms_after_a, 0)
+
+        # Replay POST /drawings with same client_upload_id -> NO upload URL granted!
+        replay = self.client.post(
             "/api/v1/drawings",
             json={
                 "original_file_name": "plan.dxf",
@@ -209,35 +291,80 @@ class TestUploadLifecycleAndRecovery(unittest.TestCase):
                 "client_upload_id": attempt_id,
             },
         )
-        self.assertEqual(second.status_code, 200)
+        self.assertEqual(replay.status_code, 200)
         self.assertEqual(len(self.drawings.rows), 1)
-        self.assertEqual(first.json()["drawing"]["id"], second.json()["drawing"]["id"])
-        self.assertEqual(
-            first.json()["upload"]["path"], second.json()["upload"]["path"]
+        self.assertEqual(replay.json()["drawing"]["id"], drawing_id)
+        self.assertIsNone(replay.json()["upload"])
+
+        # Refresh upload-url after acceptance -> rejected 409
+        refresh_after = self.client.post(f"/api/v1/drawings/{drawing_id}/upload-url")
+        self.assertEqual(refresh_after.status_code, 409)
+
+        # Stale earlier signed URL CANNOT overwrite DXF A with DXF B
+        overwrite_status, overwrite_body = self.bucket.put_via_signed_url(
+            first_signed_url, dxf_b
+        )
+        self.assertEqual(overwrite_status, 400)
+        self.assertEqual(overwrite_body["statusCode"], "409")
+
+        # Stored bytes still match DXF A's SHA-256 and rooms remain untouched
+        stored_hash = hashlib.sha256(self.bucket.download(storage_path)).hexdigest()
+        self.assertEqual(stored_hash, hash_a)
+        self.assertEqual(len(self.rooms.rows), rooms_after_a)
+
+    def test_old_web_without_complete_upload_reconciles_on_get_and_process(
+        self,
+    ) -> None:
+        """Rollout: old web client (no client_upload_id, no /complete-upload)."""
+        dxf_bytes = (FIXTURES_DIR / "01_simple_rooms_mm.dxf").read_bytes()
+
+        create_resp = self.client.post(
+            "/api/v1/drawings",
+            json={"original_file_name": "legacy-tab.dxf", "units": "mm"},
+        )
+        self.assertEqual(create_resp.status_code, 200)
+        drawing_id = create_resp.json()["drawing"]["id"]
+        signed_url = create_resp.json()["upload"]["url"]
+        self.assertEqual(create_resp.json()["drawing"]["status"], "pending")
+
+        # Old client PUTs directly to Storage and navigates without /complete-upload
+        put_status, _ = self.bucket.put_via_signed_url(signed_url, dxf_bytes)
+        self.assertEqual(put_status, 200)
+
+        # GET verifies bytes in Storage and promotes pending -> uploaded
+        detail = self.client.get(f"/api/v1/drawings/{drawing_id}")
+        self.assertEqual(detail.status_code, 200)
+        self.assertEqual(detail.json()["status"], "uploaded")
+        self.assertIsNotNone(detail.json()["source_download_url"])
+
+        # Subsequent /process succeeds normally
+        proc = self.client.post(f"/api/v1/drawings/{drawing_id}/process")
+        self.assertEqual(proc.status_code, 200, proc.text)
+
+    def test_legacy_uploaded_row_without_storage_object_demotes_to_pending(
+        self,
+    ) -> None:
+        """Existing legacy uploaded row whose Storage PUT failed never claims ready."""
+        drawing_id = str(uuid4())
+        self.drawings.rows.append(
+            {
+                "id": drawing_id,
+                "owner_id": self.user_id,
+                "original_file_name": "orphan.dxf",
+                "storage_path": f"{self.user_id}/{drawing_id}/orphan.dxf",
+                "units": "mm",
+                "status": "uploaded",
+                "created_at": "2026-12-01T00:00:00Z",
+            }
         )
 
-        drawing_id = first.json()["drawing"]["id"]
-        storage_path = first.json()["upload"]["path"]
+        detail = self.client.get(f"/api/v1/drawings/{drawing_id}")
+        self.assertEqual(detail.status_code, 200)
+        self.assertEqual(detail.json()["status"], "pending")
+        self.assertIsNone(detail.json()["source_download_url"])
 
-        # Refresh signed URL after 403/expiry -> same drawing & path, new URL
-        refreshed = self.client.post(f"/api/v1/drawings/{drawing_id}/upload-url")
-        self.assertEqual(refreshed.status_code, 200, refreshed.text)
-        self.assertEqual(len(self.drawings.rows), 1)
-        self.assertEqual(refreshed.json()["drawing"]["id"], drawing_id)
-        self.assertEqual(refreshed.json()["upload"]["path"], storage_path)
-        self.assertNotEqual(
-            refreshed.json()["upload"]["url"], second.json()["upload"]["url"]
-        )
-
-        # Once completed, upload-url refresh is rejected with 409
-        self.bucket.put_bytes(storage_path, b"0\nSECTION\n")
-        done = self.client.post(
-            f"/api/v1/drawings/{drawing_id}/complete-upload",
-            json={"expected_size_bytes": 10},
-        )
-        self.assertEqual(done.status_code, 200)
-        after_done = self.client.post(f"/api/v1/drawings/{drawing_id}/upload-url")
-        self.assertEqual(after_done.status_code, 409)
+        proc = self.client.post(f"/api/v1/drawings/{drawing_id}/process")
+        self.assertEqual(proc.status_code, 409)
 
 
 class TestDR02AndProcessErrorContract(unittest.TestCase):
@@ -295,7 +422,7 @@ class TestDR02AndProcessErrorContract(unittest.TestCase):
                 }
             ]
         )
-        self.bucket = _StatefulStorageBucket()
+        self.bucket = _ImmutableStorageBucket()
         fixture_path = FIXTURES_DIR / "01_simple_rooms_mm.dxf"
         self.bucket.put_bytes(self.storage_path, fixture_path.read_bytes())
 
@@ -323,10 +450,9 @@ class TestDR02AndProcessErrorContract(unittest.TestCase):
     def tearDown(self) -> None:
         app.dependency_overrides.clear()
 
-    def test_failed_reprocess_blocks_place_and_room_confirm_and_persists_memory_error(
+    def test_failed_reprocess_blocks_place_confirm_and_manual_room_mutations(
         self,
     ) -> None:
-        # Force MemoryError (with empty message) BEFORE rooms are deleted
         with patch(
             "src.modules.drawings.router.parse_dxf_rooms_with_scale",
             side_effect=MemoryError(),
@@ -351,7 +477,7 @@ class TestDR02AndProcessErrorContract(unittest.TestCase):
         place = self.client.post(f"/api/v1/drawings/{self.drawing_id}/place")
         self.assertEqual(place.status_code, 409)
 
-        # DR-02: direct room confirmation endpoints are rejected with 409
+        # DR-02: direct room confirmation, manual creation, edit, delete -> 409
         confirm_all = self.client.post(
             f"/api/v1/drawings/{self.drawing_id}/rooms/confirm"
         )
@@ -361,6 +487,22 @@ class TestDR02AndProcessErrorContract(unittest.TestCase):
             f"/api/v1/rooms/{self.room_id}", json={"confirmed": True}
         )
         self.assertEqual(confirm_one.status_code, 409)
+
+        create_manual = self.client.post(
+            f"/api/v1/drawings/{self.drawing_id}/rooms",
+            json={
+                "name": "Manual room",
+                "polygon": [
+                    {"x": 0, "y": 0},
+                    {"x": 4, "y": 0},
+                    {"x": 4, "y": 4},
+                ],
+            },
+        )
+        self.assertEqual(create_manual.status_code, 409)
+
+        delete_one = self.client.delete(f"/api/v1/rooms/{self.room_id}")
+        self.assertEqual(delete_one.status_code, 409)
 
     def test_timeout_and_unknown_exceptions_use_public_contract_without_leaks(
         self,

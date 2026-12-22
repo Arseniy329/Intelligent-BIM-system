@@ -60,7 +60,7 @@ export interface NormalizedDrawingRecord {
 
 export interface NormalizedCreateDrawingResponse {
   drawing: NormalizedDrawingRecord;
-  upload: NormalizedSignedUpload;
+  upload: NormalizedSignedUpload | null;
 }
 
 function getApiBaseUrl(): URL {
@@ -197,17 +197,21 @@ export function normalizeCreateDrawingResponse(
   raw: Record<string, unknown>,
 ): NormalizedCreateDrawingResponse {
   const rawDrawing = (raw?.drawing as Record<string, unknown>) || {};
-  const rawUpload = (raw?.upload as Record<string, unknown>) || {};
+  const rawUpload = raw?.upload as Record<string, unknown> | null | undefined;
+  const upload =
+    rawUpload && typeof rawUpload === "object"
+      ? {
+          url: String(rawUpload.url || ""),
+          path: String(rawUpload.path || ""),
+          expiresInSeconds: Number(
+            rawUpload.expiresInSeconds ?? rawUpload.expires_in_seconds ?? 3600,
+          ),
+        }
+      : null;
 
   return {
     drawing: normalizeDrawingRecord(rawDrawing),
-    upload: {
-      url: String(rawUpload.url || ""),
-      path: String(rawUpload.path || ""),
-      expiresInSeconds: Number(
-        rawUpload.expiresInSeconds ?? rawUpload.expires_in_seconds ?? 3600,
-      ),
-    },
+    upload,
   };
 }
 

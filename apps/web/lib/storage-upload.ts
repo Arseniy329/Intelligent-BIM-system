@@ -28,12 +28,67 @@ export type UploadFileToSignedUrlOptions = {
 
 export class StorageUploadError extends Error {
   statusCode?: number;
+  storageStatusCode?: number;
+  isDuplicate: boolean;
+  isAuthExpired: boolean;
 
-  constructor(message: string, statusCode?: number) {
+  constructor(
+    message: string,
+    statusCode?: number,
+    options?: { storageStatusCode?: number; isDuplicate?: boolean; isAuthExpired?: boolean },
+  ) {
     super(message);
     this.name = "StorageUploadError";
     this.statusCode = statusCode;
+    this.storageStatusCode = options?.storageStatusCode;
+    this.isDuplicate = options?.isDuplicate ?? statusCode === 409;
+    this.isAuthExpired = options?.isAuthExpired ?? (statusCode === 401 || statusCode === 403);
   }
+}
+
+function classifyStorageErrorResponse(
+  httpStatus: number,
+  responseText: string,
+): { storageStatusCode?: number; isDuplicate: boolean; isAuthExpired: boolean } {
+  let bodyStatusCode: number | undefined;
+  let bodyError = "";
+  let bodyMessage = "";
+
+  if (responseText) {
+    try {
+      const parsed: unknown = JSON.parse(responseText);
+      if (parsed && typeof parsed === "object") {
+        const rec = parsed as Record<string, unknown>;
+        const rawCode = rec.statusCode ?? rec.status_code;
+        if (typeof rawCode === "number" && Number.isFinite(rawCode)) {
+          bodyStatusCode = rawCode;
+        } else if (typeof rawCode === "string" && /^\d+$/.test(rawCode)) {
+          bodyStatusCode = Number(rawCode);
+        }
+        if (typeof rec.error === "string") bodyError = rec.error.toLowerCase();
+        if (typeof rec.message === "string") bodyMessage = rec.message.toLowerCase();
+      }
+    } catch {
+      // Non-JSON error body; fall back to transport HTTP status only.
+    }
+  }
+
+  // Supabase Storage standard uploads may return transport HTTP 400 with
+  // JSON body {"statusCode":"409","error":"Duplicate","message":"The resource already exists"}
+  // or {"statusCode":"403",...} for expired/invalid upload tokens.
+  const isDuplicate =
+    httpStatus === 409 ||
+    (httpStatus === 400 &&
+      (bodyStatusCode === 409 ||
+        bodyError === "duplicate" ||
+        bodyMessage.includes("already exists")));
+
+  const isAuthExpired =
+    httpStatus === 401 ||
+    httpStatus === 403 ||
+    (httpStatus === 400 && (bodyStatusCode === 401 || bodyStatusCode === 403));
+
+  return { storageStatusCode: bodyStatusCode, isDuplicate, isAuthExpired };
 }
 
 export function uploadFileToSignedUrl({
@@ -81,7 +136,8 @@ export function uploadFileToSignedUrl({
         resolve();
       } else {
         const errorMessage = `Не вдалося завантажити файл у сховище (HTTP ${xhr.status}).`;
-        reject(new StorageUploadError(errorMessage, xhr.status));
+        const classified = classifyStorageErrorResponse(xhr.status, xhr.responseText || "");
+        reject(new StorageUploadError(errorMessage, xhr.status, classified));
       }
     });
 

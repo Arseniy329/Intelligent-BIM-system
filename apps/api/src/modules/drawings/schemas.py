@@ -67,7 +67,7 @@ class DrawingListItem(BaseModel):
 
 class CreateDrawingResponse(BaseModel):
     drawing: DrawingRecord
-    upload: UploadSignedUrl
+    upload: UploadSignedUrl | None = None
 
 
 class DrawingDetailResponse(BaseModel):

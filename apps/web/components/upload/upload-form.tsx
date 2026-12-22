@@ -50,6 +50,14 @@ type PersistedUploadAttempt = {
   path?: string;
 };
 
+function isLegacyMissingEndpoint(err: unknown): boolean {
+  return (
+    err instanceof ApiHttpError &&
+    (err.statusCode === 405 ||
+      (err.statusCode === 404 && (!err.detail || err.detail === "Not Found")))
+  );
+}
+
 const UPLOAD_ATTEMPT_STORAGE_PREFIX = "bim:upload-attempt:";
 
 function attemptStorageKey(file: File, units: RequestedDrawingUnits): string {
@@ -307,7 +315,10 @@ export function UploadForm() {
           if (verifyErr instanceof DOMException && verifyErr.name === "AbortError") {
             throw verifyErr;
           }
-          if (!(verifyErr instanceof ApiHttpError && verifyErr.statusCode === 409)) {
+          if (
+            !(verifyErr instanceof ApiHttpError && verifyErr.statusCode === 409) &&
+            !isLegacyMissingEndpoint(verifyErr)
+          ) {
             throw verifyErr;
           }
         }
@@ -327,14 +338,16 @@ export function UploadForm() {
         setLoadedBytes(0);
         setTotalBytes(file.size);
 
+        let shouldCreateDrawing = !targetDrawingId;
+
         if (targetDrawingId) {
-          // Renew signed URL for the SAME drawing ID and storage path (no duplicate row)
+          // Renew write-once signed URL for the SAME pending drawing ID and storage path
           try {
             const refreshed = await refreshDrawingUploadUrl(targetDrawingId, abortController.signal);
             targetDrawingId = refreshed.drawing.id;
-            targetUploadUrl = refreshed.upload.url;
-            targetPath = refreshed.upload.path;
-            alreadyUploaded = refreshed.drawing.status === "uploaded";
+            targetUploadUrl = refreshed.upload?.url ?? "";
+            targetPath = refreshed.upload?.path ?? refreshed.drawing.storagePath;
+            alreadyUploaded = refreshed.drawing.status !== "pending";
 
             activeCache = {
               clientUploadId,
@@ -345,7 +358,9 @@ export function UploadForm() {
               fileSize: file.size,
               lastModified: file.lastModified,
               units,
-              expiresAt: Date.now() + refreshed.upload.expiresInSeconds * 1000,
+              expiresAt: refreshed.upload
+                ? Date.now() + refreshed.upload.expiresInSeconds * 1000
+                : 0,
               needsUrlRefresh: false,
               putUncertain: false,
             };
@@ -353,15 +368,23 @@ export function UploadForm() {
             writePersistedAttempt(file, units, { clientUploadId, drawingId: targetDrawingId, path: targetPath });
           } catch (refreshErr: unknown) {
             if (refreshErr instanceof ApiHttpError && refreshErr.statusCode === 409) {
-              // Drawing is already marked uploaded on the server; confirm and navigate.
+              // Drawing already has bytes or is completed on the server; verify and navigate.
               await completeDrawingUpload(targetDrawingId, file.size, abortController.signal);
               finishSuccess(targetDrawingId);
               return;
             }
-            throw refreshErr;
+            if (isLegacyMissingEndpoint(refreshErr)) {
+              // Transitional rollout: New Web talking to Old API that lacks /upload-url.
+              shouldCreateDrawing = true;
+            } else {
+              throw refreshErr;
+            }
           }
-        } else {
-          // Idempotent create: sends client_upload_id so retrying after 504 returns the same row
+        }
+
+        if (shouldCreateDrawing) {
+          // Idempotent create: sends client_upload_id so retrying after 504 returns the same row.
+          // If the drawing is already accepted, server returns upload: null (no write capability).
           const response = await createDrawing(
             {
               fileName: file.name,
@@ -372,9 +395,9 @@ export function UploadForm() {
           );
 
           targetDrawingId = response.drawing.id;
-          targetUploadUrl = response.upload.url;
-          targetPath = response.upload.path;
-          alreadyUploaded = response.drawing.status === "uploaded";
+          targetUploadUrl = response.upload?.url ?? "";
+          targetPath = response.upload?.path ?? response.drawing.storagePath;
+          alreadyUploaded = response.drawing.status !== "pending" || !response.upload;
 
           if (!targetDrawingId || (!alreadyUploaded && !targetUploadUrl)) {
             throw new Error("Сервер повернув некоректні дані для завантаження файлу.");
@@ -389,7 +412,9 @@ export function UploadForm() {
             fileSize: file.size,
             lastModified: file.lastModified,
             units,
-            expiresAt: Date.now() + response.upload.expiresInSeconds * 1000,
+            expiresAt: response.upload
+              ? Date.now() + response.upload.expiresInSeconds * 1000
+              : 0,
             needsUrlRefresh: false,
             putUncertain: false,
           };
@@ -399,6 +424,7 @@ export function UploadForm() {
       }
 
       // Step 2: Upload selected file bytes directly from browser to Supabase Storage
+      let putConfirmedByStorage = false;
       if (!alreadyUploaded) {
         setStep("uploading");
         try {
@@ -412,10 +438,12 @@ export function UploadForm() {
               setTotalBytes(total);
             },
           });
+          putConfirmedByStorage = true;
         } catch (uploadErr: unknown) {
-          if (uploadErr instanceof StorageUploadError && uploadErr.statusCode === 409) {
-            // Object may already exist at this storage_path from an earlier attempt whose
-            // response was lost — verify via complete-upload before failing.
+          if (uploadErr instanceof StorageUploadError && uploadErr.isDuplicate) {
+            // Immutable storage path already holds bytes (Supabase may return HTTP 400 with
+            // JSON statusCode "409" / error "Duplicate", or HTTP 409). Verify via complete-upload
+            // instead of overwriting the accepted original.
             await completeDrawingUpload(targetDrawingId, file.size, abortController.signal);
             finishSuccess(targetDrawingId);
             return;
@@ -425,7 +453,15 @@ export function UploadForm() {
       }
 
       // Step 3: Verify bytes in Storage and transition drawing pending -> uploaded
-      await completeDrawingUpload(targetDrawingId, file.size, abortController.signal);
+      try {
+        await completeDrawingUpload(targetDrawingId, file.size, abortController.signal);
+      } catch (completeErr: unknown) {
+        // Transitional rollout: New Web talking to Old API (404 "Not Found" / 405 on
+        // /complete-upload) ONLY after Storage just returned 2xx for the PUT.
+        if (!(putConfirmedByStorage && isLegacyMissingEndpoint(completeErr))) {
+          throw completeErr;
+        }
+      }
       finishSuccess(targetDrawingId);
     } catch (err: unknown) {
       if (err instanceof DOMException && err.name === "AbortError") {
@@ -454,7 +490,7 @@ export function UploadForm() {
         else if (err.statusCode === 422) message = "Перевірте назву DXF-файлу та одиниці вимірювання.";
         else message = "Не вдалося створити запис креслення. Спробуйте ще раз пізніше.";
       } else if (err instanceof StorageUploadError) {
-        if (err.statusCode === 401 || err.statusCode === 403) {
+        if (err.isAuthExpired) {
           // Keep drawingId & storage path so retry renews the signed URL for the SAME drawing.
           if (activeCache) {
             setCachedUpload({ ...activeCache, uploadUrl: "", expiresAt: 0, needsUrlRefresh: true });
