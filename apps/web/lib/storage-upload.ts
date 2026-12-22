@@ -63,7 +63,7 @@ export function uploadFileToSignedUrl({
     if (xhr.upload && onProgress) {
       xhr.upload.addEventListener("progress", (event) => {
         if (event.lengthComputable && event.total > 0) {
-          const percent = Math.min(100, Math.round((event.loaded / event.total) * 100));
+          const percent = Math.min(99, Math.floor((event.loaded / event.total) * 100));
           onProgress(percent, event.loaded, event.total);
         }
       });
@@ -80,17 +80,7 @@ export function uploadFileToSignedUrl({
         }
         resolve();
       } else {
-        let errorMessage = `Не вдалося завантажити файл у сховище (HTTP ${xhr.status}).`;
-        try {
-          const parsed = JSON.parse(xhr.responseText);
-          if (parsed?.message && typeof parsed.message === "string") {
-            errorMessage = `Помилка сховища: ${parsed.message}`;
-          } else if (parsed?.error && typeof parsed.error === "string") {
-            errorMessage = `Помилка сховища: ${parsed.error}`;
-          }
-        } catch {
-          // Keep generic message if response body is not JSON
-        }
+        const errorMessage = `Не вдалося завантажити файл у сховище (HTTP ${xhr.status}).`;
         reject(new StorageUploadError(errorMessage, xhr.status));
       }
     });
@@ -113,7 +103,13 @@ export function uploadFileToSignedUrl({
       reject(new DOMException("Upload aborted", "AbortError"));
     });
 
+    xhr.addEventListener("timeout", () => {
+      signal?.removeEventListener("abort", handleAbort);
+      reject(new StorageUploadError("Час очікування завантаження вичерпано.", 408));
+    });
+
     xhr.open("PUT", targetUrl);
+    xhr.timeout = 10 * 60 * 1000; // Transfer only. Server processing is a separate request.
     // DXF files usually have application/dxf or application/octet-stream
     xhr.setRequestHeader("Content-Type", file.type || "application/dxf");
     xhr.send(file);

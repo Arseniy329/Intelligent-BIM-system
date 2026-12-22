@@ -6,6 +6,7 @@ import {
   AlertCircle,
   CheckCircle2,
   FileText,
+  BookOpen,
   Loader2,
   Upload,
   X,
@@ -179,7 +180,7 @@ export function UploadForm() {
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
 
-    if (isBusy) return;
+    if (isBusy || abortControllerRef.current) return;
 
     if (!file) {
       const msg = "Будь ласка, виберіть DXF-файл для завантаження.";
@@ -287,19 +288,19 @@ export function UploadForm() {
         (err.statusCode === 408 || err.statusCode === 504)) {
         message = uploadTimeout;
       } else if (err instanceof ApiHttpError) {
-        if (err.statusCode === 401 || err.statusCode === 403) {
-          message = "Необхідно увійти в систему для завантаження креслення.";
-        } else if (err.statusCode === 422) {
-          message = `Помилка валідації параметрів креслення: ${err.detail || "перевірте коректність файлу"}.`;
-        } else {
-          message = err.detail
-            ? `Не вдалося створити запис креслення: ${err.detail}`
-            : "Не вдалося зареєструвати креслення на сервері. Будь ласка, спробуйте знову.";
-        }
+        if (err.statusCode === 401) message = "Сеанс завершився. Увійдіть знову.";
+        else if (err.statusCode === 403) message = "Немає доступу до завантаження креслень. Зверніться до адміністратора.";
+        else if (err.statusCode === 422) message = "Перевірте назву DXF-файлу та одиниці вимірювання.";
+        else message = "Не вдалося створити запис креслення. Спробуйте ще раз пізніше.";
       } else if (err instanceof StorageUploadError) {
-        message = err.message;
-      } else if (err instanceof Error && err.message) {
-        message = err.message;
+        if (err.statusCode === 401 || err.statusCode === 403) {
+          setCachedUpload(null);
+          message = "Доступ до сховища втрачено. Повторіть завантаження, щоб отримати нове посилання.";
+        } else {
+          message = err.statusCode
+            ? "Сховище не прийняло файл. Перевірте DXF і спробуйте ще раз."
+            : "Помилка мережі. Перевірте з’єднання та повторіть завантаження.";
+        }
       }
 
       setErrorMessage(message);
@@ -320,8 +321,13 @@ export function UploadForm() {
         aria-label="Вибір DXF-файлу"
         className="rounded-[var(--bim-radius-xl)] border border-[var(--bim-color-border-default)] bg-[var(--bim-color-surface-default)] p-[var(--bim-spacing-6)] sm:p-[var(--bim-spacing-8)] shadow-[var(--bim-shadow-sm)]"
       >
-        <h2 className="upload-card-heading">Нове креслення<span>DXF</span></h2>
-        <div data-dropzone
+        <div className="upload-card-heading">
+          <h2>Нове креслення</h2>
+          <a href="/dxf-guide" target="_blank" rel="noopener noreferrer">
+            <BookOpen size={16} aria-hidden="true" /> Як підготувати DXF
+          </a>
+        </div>
+        <div data-dropzone data-dragging={isDragging} data-selected={!!file}
           onDragEnter={handleDragEnter}
           onDragLeave={handleDragLeave}
           onDragOver={handleDragOver}
@@ -345,7 +351,7 @@ export function UploadForm() {
                   {file.name}
                 </p>
                 <p className="mt-1 text-sm text-[var(--bim-color-text-secondary)]">
-                  Розмір: {formatBytes(file.size)}
+                  {formatBytes(file.size)} з 50 МБ
                 </p>
               </div>
 
@@ -383,7 +389,7 @@ export function UploadForm() {
                     : "Перетягніть DXF-файл сюди"}
                 </p>
                 <p className="mt-1 text-sm text-[var(--bim-color-text-secondary)]">
-                  або скористайтеся кнопкою огляду
+                  або виберіть його на пристрої
                 </p>
               </div>
 
@@ -397,7 +403,7 @@ export function UploadForm() {
               </button>
 
               <p className="mt-[var(--bim-spacing-1)] text-xs text-[var(--bim-color-text-secondary)]">
-                Підтримується лише формат .dxf (максимальний розмір 50 МБ (52 428 800 байтів))
+                Формат DXF · до 50 МБ
               </p>
             </div>
           )}
@@ -418,16 +424,81 @@ export function UploadForm() {
           />
         </div>
 
+        {/* Real progress display */}
+        {isBusy && (
+          <div
+            className="mt-[var(--bim-spacing-4)] rounded-[var(--bim-radius-lg)] border border-[var(--bim-color-border-default)] bg-[var(--bim-color-surface-subtle)] p-[var(--bim-spacing-4)]"
+            role="status"
+            aria-live="polite"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 text-sm font-medium text-[var(--bim-color-text-primary)]">
+              <span className="inline-flex items-center gap-2">
+                {step === "success" ? (
+                  <CheckCircle2
+                    className="size-4 text-[var(--bim-color-semantic-success)]"
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <Loader2
+                    className="size-4 animate-spin text-[var(--bim-color-brand-primary)]"
+                    aria-hidden="true"
+                  />
+                )}
+                {step === "creating" && "Готуємо завантаження…"}
+                {step === "uploading" && `Завантаження у сховище: ${progress}%`}
+                {step === "success" && "Файл завантажено. Відкриваємо креслення…"}
+              </span>
+              <span className="text-[var(--bim-color-text-secondary)]">
+                {step === "uploading" && totalBytes > 0
+                  ? `${formatBytes(loadedBytes)} / ${formatBytes(totalBytes)}`
+                  : null}
+              </span>
+            </div>
+
+            <div className="mt-[var(--bim-spacing-2)] h-2 w-full overflow-hidden rounded-full bg-[var(--bim-color-border-default)]">
+              <div
+                role="progressbar"
+                aria-label={step === "creating" ? "Підготовка завантаження" : "Завантаження DXF"}
+                aria-valuenow={step === "creating" ? undefined : progress}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                className={`h-full transition-all duration-150 ${
+                  step === "success"
+                    ? "bg-[var(--bim-color-semantic-success)]"
+                    : "bg-[var(--bim-color-brand-primary)]"
+                } ${step === "creating" ? "animate-pulse" : ""}`}
+                style={{
+                  width: step === "creating" ? "100%" : `${progress}%`,
+                }}
+              />
+            </div>
+          </div>
+        )}
+
+        {/* Error message alert */}
+        {errorMessage && (
+          <div
+            role="alert"
+            className="mt-[var(--bim-spacing-4)] flex items-start gap-[var(--bim-spacing-3)] rounded-[var(--bim-radius-lg)] border border-[var(--bim-color-semantic-error-border)] bg-[var(--bim-color-semantic-error-bg)] p-[var(--bim-spacing-4)] text-[var(--bim-color-semantic-error)]"
+          >
+            <AlertCircle className="size-5 shrink-0" aria-hidden="true" />
+            <div className="min-w-0 flex-1 text-sm break-words">
+              <p className="font-semibold">{step === "error" ? "Не вдалося завантажити файл" : "Перевірте файл"}</p>
+              <p className="mt-1 break-words">{errorMessage}</p>
+            </div>
+          </div>
+        )}
+
         {/* Units selection */}
         <fieldset
-          className="mt-[var(--bim-spacing-6)] border-t border-[var(--bim-color-border-default)] pt-[var(--bim-spacing-6)]"
+          className="mt-[var(--bim-spacing-6)] min-w-0"
           disabled={isBusy}
         >
           <legend className="text-sm font-semibold text-[var(--bim-color-text-primary)]">
             Одиниці виміру координат креслення
           </legend>
           <p className="mt-1 text-xs text-[var(--bim-color-text-secondary)]">
-            Вкажіть одиниці виміру або залиште автовизначення із заголовка DXF ($INSUNITS).
+            Виберіть одиниці, у яких збережено план, або визначте їх із заголовка DXF.
           </p>
 
           <div className="mt-[var(--bim-spacing-4)] grid gap-[var(--bim-spacing-3)] sm:grid-cols-3">
@@ -511,71 +582,6 @@ export function UploadForm() {
           </div>
         </fieldset>
 
-        {/* Real progress display */}
-        {isBusy && (
-          <div
-            className="mt-[var(--bim-spacing-6)] rounded-[var(--bim-radius-lg)] border border-[var(--bim-color-border-default)] bg-[var(--bim-color-surface-subtle)] p-[var(--bim-spacing-4)]"
-            role="status"
-            aria-live="polite"
-          >
-            <div className="flex items-center justify-between text-xs font-medium text-[var(--bim-color-text-primary)]">
-              <span className="inline-flex items-center gap-2">
-                {step === "success" ? (
-                  <CheckCircle2
-                    className="size-4 text-[var(--bim-color-semantic-success)]"
-                    aria-hidden="true"
-                  />
-                ) : (
-                  <Loader2
-                    className="size-4 animate-spin text-[var(--bim-color-brand-primary)]"
-                    aria-hidden="true"
-                  />
-                )}
-                {step === "creating" && "Створення запису креслення..."}
-                {step === "uploading" && `Завантаження у сховище: ${progress}%`}
-                {step === "success" && "Файл завантажено. Перехід до перегляду..."}
-              </span>
-              <span className="text-[var(--bim-color-text-secondary)]">
-                {step === "uploading" && totalBytes > 0
-                  ? `${formatBytes(loadedBytes)} / ${formatBytes(totalBytes)}`
-                  : null}
-              </span>
-            </div>
-
-            <div className="mt-[var(--bim-spacing-2)] h-2.5 w-full overflow-hidden rounded-full bg-[var(--bim-color-border-default)]">
-              <div
-                role="progressbar"
-                aria-label={step === "creating" ? "Підготовка завантаження" : "Завантаження DXF"}
-                aria-valuenow={step === "creating" ? undefined : progress}
-                aria-valuemin={0}
-                aria-valuemax={100}
-                className={`h-full transition-all duration-150 ${
-                  step === "success"
-                    ? "bg-[var(--bim-color-semantic-success)]"
-                    : "bg-[var(--bim-color-brand-primary)]"
-                } ${step === "creating" ? "animate-pulse" : ""}`}
-                style={{
-                  width: step === "creating" ? "100%" : `${progress}%`,
-                }}
-              />
-            </div>
-          </div>
-        )}
-
-        {/* Error message alert */}
-        {errorMessage && (
-          <div
-            role="alert"
-            className="mt-[var(--bim-spacing-4)] flex items-start gap-[var(--bim-spacing-3)] rounded-[var(--bim-radius-lg)] border border-[var(--bim-color-semantic-error-border)] bg-[var(--bim-color-semantic-error-bg)] p-[var(--bim-spacing-4)] text-[var(--bim-color-semantic-error)]"
-          >
-            <AlertCircle className="size-5 shrink-0" aria-hidden="true" />
-            <div className="min-w-0 flex-1 text-sm break-words">
-              <p className="font-semibold">Помилка завантаження</p>
-              <p className="mt-0.5">{errorMessage}</p>
-            </div>
-          </div>
-        )}
-
         {/* Action submit button */}
         <div className="mt-[var(--bim-spacing-6)] flex flex-wrap items-center justify-end gap-[var(--bim-spacing-3)]">
           <button
@@ -586,13 +592,13 @@ export function UploadForm() {
             {step === "creating" && (
               <>
                 <Loader2 className="mr-2 size-4 animate-spin" aria-hidden="true" />
-                Створення...
+                Підготовка…
               </>
             )}
             {step === "uploading" && (
               <>
                 <Loader2 className="mr-2 size-4 animate-spin" aria-hidden="true" />
-                Завантаження ({progress}%)...
+                Завантаження…
               </>
             )}
             {step === "success" && (

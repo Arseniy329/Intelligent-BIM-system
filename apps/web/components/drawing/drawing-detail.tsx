@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { CheckCircle2, Info, Loader2 } from "lucide-react";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { fetchRules, type Rule } from "@/lib/api/rules";
@@ -284,6 +285,7 @@ function DrawingDetailContent({
   ])];
   const units = isDrawingResult(data) ? data.drawing.resolvedUnits : data.units;
   const reprocessing = !!result?.rooms.length || metadata.status === "processed";
+  const readyToProcess = metadata.status === "uploaded" && !isProcessingError;
   const processDisabled = state.busy || editor.blocked || state.detail.isFetching;
   const requestProcessing = () => {
     if (processDisabled) return;
@@ -368,9 +370,9 @@ function DrawingDetailContent({
         <details className={workspaceStyles.operations}><summary aria-label="Дії з кресленням">⋯</summary><div className="flex flex-wrap gap-2">
           <p role="status">Статус: {state.process.isPending ? "Пошук приміщень…" : state.place.isPending ? "Розміщення приладів…" : metadata.status === "processing" && result ? "Обробку приміщень завершено" : labels[metadata.status]}</p>
           <p className="text-sm text-[var(--bim-color-text-secondary)]">Одиниці: {!units || units === "from_file" ? "очікується визначення з файла" : units === "mm" ? "міліметри" : "метри"}</p>
-          <button className={primaryButton} onClick={requestProcessing} disabled={processDisabled || metadata.status === "pending"}>
+          {!readyToProcess && <button className={primaryButton} onClick={requestProcessing} disabled={processDisabled || metadata.status === "pending"}>
             {state.process.isPending ? "Пошук приміщень…" : state.busy ? "Обробка…" : reprocessing ? "Обробити повторно" : "Обробити"}
-          </button>
+          </button>}
           {api.placeDrawing && (
             <button
               className={primaryButton}
@@ -418,23 +420,40 @@ function DrawingDetailContent({
         }}>Підтвердити повторну обробку</button>{" "}
         <button className={button} onClick={() => setConfirmReprocess(false)}>Скасувати</button>
       </div>}
-      {processingNow && (
-        <p role="status" className="rounded-lg border p-3 text-sm">
-          {state.currentJob?.status === "queued" ? "Креслення в черзі." : "Обробляємо DXF і шукаємо приміщення."} Для великих файлів це може тривати до 5 хвилин.
-        </p>
-      )}
-      {metadata.status === "uploaded" && !state.busy && !isProcessingError && !state.process.error && (
-        <p role="status" className="text-sm">Файл завантажено. У меню «Дії з кресленням» (⋯) виберіть «Обробити».</p>
+      {processingNow ? (
+        <div role="status" className="flex items-start gap-3 rounded-xl border border-blue-200 bg-blue-50 p-4 text-sm text-blue-950">
+          <Loader2 className="mt-0.5 size-5 shrink-0 motion-safe:animate-spin" aria-hidden="true" />
+          <div>
+            <p className="font-semibold">{state.currentJob?.status === "queued" ? "Креслення в черзі" : "Обробляємо DXF і шукаємо приміщення"}</p>
+            <p className="mt-1">Для великих файлів це може тривати до 5 хвилин.</p>
+          </div>
+        </div>
+      ) : readyToProcess && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 text-sm">
+          <div role="status" className="flex items-start gap-3">
+            <CheckCircle2 className="mt-0.5 size-5 shrink-0 text-emerald-700" aria-hidden="true" />
+            <div>
+              <p className="font-semibold">Файл завантажено</p>
+              <p className="mt-1 text-slate-600">Запустіть обробку, щоб знайти приміщення на плані.</p>
+            </div>
+          </div>
+          <button type="button" className={primaryButton} disabled={processDisabled} onClick={requestProcessing}>Обробити</button>
+        </div>
       )}
       {emptyRooms && (
-        <div role="status" className="rounded-lg border p-3 text-sm">
-          Не вдалося розпізнати приміщення. Перевірте, чи замкнені контури стін.{" "}
-          <a className="underline" href="/dxf-guide" target="_blank" rel="noopener noreferrer">Як підготувати DXF</a>
+        <div role="status" className="flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950">
+          <Info className="mt-0.5 size-5 shrink-0" aria-hidden="true" />
+          <div>
+            <p className="font-semibold">Не вдалося розпізнати приміщення</p>
+            <p className="mt-1">Перевірте, чи замкнені контури стін.{" "}
+              <a className="font-medium underline" href="/dxf-guide" target="_blank" rel="noopener noreferrer">Як підготувати DXF</a>
+            </p>
+          </div>
         </div>
       )}
       {error && <p role="alert" className={errorMessage}>{drawingErrorMessage(error)}</p>}
       {isProcessingError && (
-        <div role="alert" data-slot="processing-error-banner" className={cn(errorMessage, "space-y-3")}>
+        <div role="alert" data-slot="processing-error-banner" className={cn(processingNow ? "text-sm" : errorMessage, "space-y-3")}>
           {!processingNow && <div className="space-y-1">
             <p className="font-medium">{processingFailureMessage}</p>
             <p className="text-xs">

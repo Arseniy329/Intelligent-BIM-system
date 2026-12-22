@@ -27,7 +27,7 @@ function select(size: number) {
 const submit = () => screen.getByRole("button", { name: "Завантажити креслення" });
 beforeEach(() => {
   vi.resetAllMocks();
-  create.mockResolvedValue({ drawing: { id: "example" }, upload: { url: "/signed", expiresInSeconds: 60 } });
+  create.mockResolvedValue({ drawing: { id: "example" }, upload: { url: "/signed", expiresInSeconds: 600 } });
 });
 afterEach(cleanup);
 
@@ -75,4 +75,26 @@ it("keeps timeout guidance distinct from unknown server exceptions", () => {
   expect(drawingErrorMessage(new ApiHttpError(504))).toContain("Оновіть стан");
   expect(processingErrorMessage("TimeoutError")).toContain("Час обробки");
   expect(processingErrorMessage("private detail")).not.toContain("private detail");
+});
+
+
+it.each([["empty.dxf", ""], ["wrong.pdf", "PDF"]])("blocks invalid input %s", (name, body) => {
+  render(<UploadForm />);
+  fireEvent.change(document.querySelector('input[type="file"]')!, { target: { files: [new File([body], name)] } });
+  expect(screen.getByRole("alert")).toBeVisible();
+  expect(submit()).toBeDisabled();
+  expect(create).not.toHaveBeenCalled();
+});
+
+it("keeps a valid signed URL for network retry without exposing raw storage details", async () => {
+  upload.mockRejectedValueOnce(new StorageUploadError("secret path")).mockResolvedValueOnce(undefined);
+  render(<UploadForm />);
+  select(120);
+  fireEvent.click(submit());
+  expect(await screen.findByText(/Помилка мережі/)).toBeVisible();
+  expect(screen.queryByText(/secret path/)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Спробувати знову" }));
+  await waitFor(() => expect(push).toHaveBeenCalledWith("/drawings/example"));
+  expect(create).toHaveBeenCalledTimes(1);
+  expect(upload).toHaveBeenCalledTimes(2);
 });
