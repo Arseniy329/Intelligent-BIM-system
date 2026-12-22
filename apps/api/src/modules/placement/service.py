@@ -10,6 +10,7 @@ from shapely.ops import unary_union
 
 from src.modules.placement.coverage import (
     DEFAULT_MIN_WALL_CLEARANCE_M,
+    CoverageViolation,
     ResolvedDetectorRule,
     is_room_type_unset,
     normalize_polygon,
@@ -20,6 +21,7 @@ from src.modules.placement.coverage import (
 
 # Статуси результату розміщення для приміщення або зони (BIM-73).
 PLACED = "placed"
+NEEDS_REVIEW = "needs_review"
 INSUFFICIENT_DATA = "insufficient_data"
 
 REASON_NO_HEIGHT = "Не введено висоту"
@@ -493,6 +495,118 @@ def build_resolved_detector_rule(
     )
 
 
+def _violation_rule_refs(
+    violation: CoverageViolation, rule_params: ResolvedDetectorRule
+) -> tuple[str, str]:
+    """Return ``(rule_db_id, rule_code)`` matching the violation's rule."""
+    code_from_details = violation.details.get("ruleCode")
+    if violation.code == "max_wall_dist":
+        db_id = rule_params.wall_rule_db_id or rule_params.db_id
+        rule_code = (
+            str(code_from_details)
+            if code_from_details
+            else (rule_params.wall_rule_id or rule_params.rule_id)
+        )
+        return db_id, rule_code
+    if violation.code == "min_wall_dist":
+        db_id = rule_params.clearance_rule_db_id or rule_params.db_id
+        rule_code = (
+            str(code_from_details)
+            if code_from_details
+            else (rule_params.clearance_rule_id or rule_params.rule_id)
+        )
+        return db_id, rule_code
+    db_id = rule_params.db_id
+    rule_code = str(code_from_details) if code_from_details else rule_params.rule_id
+    return db_id, rule_code
+
+
+def _format_violation_message(violation: CoverageViolation, rule_code: str) -> str:
+    """Human-readable Ukrainian message with actual vs required values."""
+    d = violation.details
+    code = violation.code
+    if code == "max_wall_dist":
+        actual = d.get("maxWallDistanceM")
+        limit = d.get("limitM")
+        if actual is not None and limit is not None:
+            return (
+                f"Перевищено максимальну відстань від стіни: "
+                f"{actual} м > {limit} м ({rule_code})"
+            )
+        return f"Перевищено максимальну відстань від стіни ({rule_code})"
+    if code == "min_wall_dist":
+        actual = d.get("wallClearanceM")
+        limit = d.get("minWallClearanceM")
+        if actual is not None and limit is not None:
+            return (
+                f"Порушено мінімальний відступ від стіни: "
+                f"{actual} м < {limit} м ({rule_code})"
+            )
+        return f"Порушено мінімальний відступ від стіни ({rule_code})"
+    if code == "spacing":
+        actual = d.get("measuredSpacingM")
+        limit = d.get("maxGridSpacingM")
+        if actual is not None and limit is not None:
+            return (
+                f"Перевищено максимальний крок між сповіщувачами: "
+                f"{actual} м > {limit} м ({rule_code})"
+            )
+        return f"Перевищено максимальний крок між сповіщувачами ({rule_code})"
+    if code == "area":
+        actual = d.get("areaPerDeviceM2")
+        limit = d.get("maxProtectedAreaM2")
+        if actual is not None and limit is not None:
+            return (
+                f"Перевищено площу захисту на один сповіщувач: "
+                f"{actual} м² > {limit} м² ({rule_code})"
+            )
+        return f"Перевищено площу захисту на один сповіщувач ({rule_code})"
+    if code == "coverage":
+        uncov = d.get("uncoveredAreaM2")
+        ratio = d.get("coverageRatio")
+        max_dist = d.get("maxUncoveredDistanceM")
+        r_eff = d.get("effectiveCoverageRadiusM")
+        parts: list[str] = []
+        if uncov is not None:
+            parts.append(f"непокрито {uncov} м²")
+        if ratio is not None:
+            parts.append(f"покриття {round(float(ratio) * 100, 1)} %")
+        if max_dist is not None and r_eff is not None:
+            parts.append(f"макс. відстань {max_dist} м > {r_eff} м")
+        detail = f" ({', '.join(parts)})" if parts else ""
+        return f"Неповне покриття приміщення{detail} [{rule_code}]"
+    if code == "missing":
+        return f"Немає розміщених сповіщувачів ({rule_code})"
+    if code == "coverage_check_failed":
+        err = d.get("error")
+        return (
+            f"{err} ({rule_code})"
+            if err
+            else f"Не вдалося перевірити покриття приміщення ({rule_code})"
+        )
+    return f"Порушення правила {code} ({rule_code})"
+
+
+def _serialize_coverage_violations(
+    violations: Sequence[CoverageViolation],
+    rule_params: ResolvedDetectorRule,
+) -> list[dict[str, Any]]:
+    serialized: list[dict[str, Any]] = []
+    for violation in violations:
+        rule_db_id, rule_code = _violation_rule_refs(violation, rule_params)
+        item: dict[str, Any] = {
+            "code": violation.code,
+            "message": _format_violation_message(violation, rule_code),
+            "rule_id": rule_db_id,
+            "ruleCode": rule_code,
+            "details": dict(violation.details),
+        }
+        if violation.device_index is not None:
+            item["device_index"] = violation.device_index
+        serialized.append(item)
+    return serialized
+
+
 def place_devices_from_rule(
     room_coords: list[tuple[float, float]],
     rule: RuleRecord,
@@ -564,8 +678,16 @@ def place_devices_from_rule(
         if poly_m is None:
             raise ValueError("Invalid or empty room polygon")
         pts_m, cov, _warns = place_detectors_for_coverage(poly_m, effective_params)
-        if cov.coverage_check_failed:
-            raise ValueError(cov.error or REASON_PLACEMENT_FAILED)
+        if cov.coverage_check_failed or cov.violations:
+            if cov.coverage_check_failed:
+                raise ValueError(cov.error or REASON_PLACEMENT_FAILED)
+            serialized = _serialize_coverage_violations(
+                cov.violations, effective_params
+            )
+            summary_msg = "; ".join(v["message"] for v in serialized)
+            raise ValueError(
+                f"Авторозміщення не пройшло перевірку покриття: {summary_msg}"
+            )
         devices = [
             DevicePlacement(
                 x=float(x * units_per_m),
@@ -695,6 +817,8 @@ class PlacementOutcome:
     devices: list[DevicePlacement] = field(default_factory=list)
     coverage_ratio: float | None = None
     warnings: list[str] = field(default_factory=list)
+    violations: list[dict[str, Any]] = field(default_factory=list)
+    rejected_candidate_count: int = 0
 
 
 def row_coords(row: Mapping[str, Any]) -> list[tuple[float, float]]:
@@ -1148,16 +1272,46 @@ def place_detector_targets(
             pts_m, coverage, warnings = place_detectors_for_coverage(
                 poly_m, rule_params
             )
-            if coverage.coverage_check_failed:
+            if coverage.coverage_check_failed or coverage.violations:
+                serialized_violations = _serialize_coverage_violations(
+                    coverage.violations, rule_params
+                )
+                if coverage.coverage_check_failed:
+                    if not serialized_violations:
+                        error_msg = coverage.error or REASON_PLACEMENT_FAILED
+                        serialized_violations = [
+                            {
+                                "code": "coverage_check_failed",
+                                "message": error_msg,
+                                "rule_id": rule_params.db_id,
+                                "ruleCode": rule_params.rule_id,
+                                "details": {
+                                    "ruleCode": rule_params.rule_id,
+                                    "error": error_msg,
+                                },
+                            }
+                        ]
+                    outcome_status = INSUFFICIENT_DATA
+                    outcome_reason = coverage.error or REASON_PLACEMENT_FAILED
+                    outcome_cov_ratio: float | None = None
+                else:
+                    outcome_status = NEEDS_REVIEW
+                    outcome_reason = (
+                        "Авторозміщення не пройшло перевірку покриття: "
+                        + "; ".join(v["message"] for v in serialized_violations)
+                    )
+                    outcome_cov_ratio = round(coverage.coverage_ratio, 4)
                 outcomes.append(
                     PlacementOutcome(
                         target,
-                        INSUFFICIENT_DATA,
-                        coverage.error or REASON_PLACEMENT_FAILED,
+                        outcome_status,
+                        outcome_reason,
                         rule=decision.rule,
                         devices=[],
-                        coverage_ratio=None,
-                        warnings=warnings,
+                        coverage_ratio=outcome_cov_ratio,
+                        warnings=list(warnings),
+                        violations=serialized_violations,
+                        rejected_candidate_count=len(pts_m),
                     )
                 )
                 continue
@@ -1209,6 +1363,8 @@ def describe_outcome(outcome: PlacementOutcome) -> dict[str, Any]:
         "device_count": len(outcome.devices),
         "coverage_ratio": outcome.coverage_ratio,
         "warnings": list(outcome.warnings),
+        "violations": list(outcome.violations),
+        "rejected_candidate_count": outcome.rejected_candidate_count,
         "rule": None
         if rule is None
         else {
@@ -1232,8 +1388,11 @@ def summarize_outcomes(outcomes: Sequence[PlacementOutcome]) -> dict[str, Any]:
     ``placement_status``: ``complete`` — усе оброблено; ``partial`` — частину
     пропущено; ``insufficient_data`` — не розміщено жодного приладу.
     """
-    skipped = [
-        {
+    skipped: list[dict[str, Any]] = []
+    for outcome in outcomes:
+        if outcome.status == PLACED and not outcome.violations:
+            continue
+        item: dict[str, Any] = {
             "room_id": outcome.target.room_id,
             "zone_id": outcome.target.zone_id,
             "name": outcome.target.room_name,
@@ -1241,18 +1400,29 @@ def summarize_outcomes(outcomes: Sequence[PlacementOutcome]) -> dict[str, Any]:
             "scope": outcome.target.scope,
             "reason": outcome.reason,
         }
-        for outcome in outcomes
-        if outcome.status != PLACED
-    ]
+        if outcome.violations or outcome.rejected_candidate_count:
+            item["status"] = outcome.status
+            item["rule_id"] = outcome.rule.rule_id if outcome.rule is not None else None
+            item["rule_db_id"] = outcome.rule.id if outcome.rule is not None else None
+            item["violations"] = list(outcome.violations)
+            item["rejected_candidate_count"] = outcome.rejected_candidate_count
+        skipped.append(item)
     if not skipped:
         placement_status = PLACEMENT_COMPLETE
-    elif not any(outcome.devices for outcome in outcomes):
+    elif not any(
+        outcome.status == PLACED and not outcome.violations and outcome.devices
+        for outcome in outcomes
+    ):
         placement_status = PLACEMENT_INSUFFICIENT_DATA
     else:
         placement_status = PLACEMENT_PARTIAL
     return {
         "placement_status": placement_status,
-        "device_count": sum(len(outcome.devices) for outcome in outcomes),
+        "device_count": sum(
+            len(outcome.devices)
+            for outcome in outcomes
+            if outcome.status == PLACED and not outcome.violations
+        ),
         "skipped": skipped,
         "rooms": [
             {
@@ -1267,6 +1437,17 @@ def summarize_outcomes(outcomes: Sequence[PlacementOutcome]) -> dict[str, Any]:
                 "status": outcome.status,
                 "reason": outcome.reason,
                 "warnings": list(outcome.warnings),
+                **(
+                    {
+                        "rule_db_id": (
+                            outcome.rule.id if outcome.rule is not None else None
+                        ),
+                        "violations": list(outcome.violations),
+                        "rejected_candidate_count": outcome.rejected_candidate_count,
+                    }
+                    if (outcome.violations or outcome.rejected_candidate_count)
+                    else {}
+                ),
             }
             for outcome in outcomes
         ],

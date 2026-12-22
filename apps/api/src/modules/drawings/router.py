@@ -53,6 +53,8 @@ from src.modules.placement.manual_call_points import (
     rooms_from_rows,
 )
 from src.modules.placement.service import (
+    NEEDS_REVIEW,
+    PLACED,
     RuleRecord,
     build_placement_targets,
     describe_outcome,
@@ -647,6 +649,7 @@ async def place_drawing_devices(
                 "y": float(placed.y),
             }
             for outcome in outcomes
+            if outcome.status == PLACED and not outcome.violations
             for placed in outcome.devices
         ]
 
@@ -920,6 +923,23 @@ async def get_drawing_detail(
             str(rule["id"]): rule for rule in rules_rows if "id" in rule
         }
 
+        stored_report = drawing_data.get("placement_report")
+        rejected_report_by_room: dict[str, dict[str, Any]] = {}
+        if isinstance(stored_report, dict) and status_raw in {
+            "processing",
+            "processed",
+        }:
+            raw_report_rooms = stored_report.get("rooms")
+            if isinstance(raw_report_rooms, list):
+                for entry in raw_report_rooms:
+                    if (
+                        isinstance(entry, dict)
+                        and entry.get("room_id")
+                        and entry.get("status") != PLACED
+                        and entry.get("violations")
+                    ):
+                        rejected_report_by_room[str(entry["room_id"])] = entry
+
         rooms_res = (
             supabase.table("rooms").select("*").eq("drawing_id", drawing_id).execute()
         )
@@ -941,7 +961,20 @@ async def get_drawing_detail(
                     except (TypeError, ValueError):
                         height_val = None
 
-                if room_devices:
+                rejected_entry = rejected_report_by_room.get(room_id_str)
+                if rejected_entry is not None:
+                    raw_status = str(rejected_entry.get("status") or NEEDS_REVIEW)
+                    rule_status = (
+                        raw_status
+                        if raw_status in {"needs_review", "insufficient_data"}
+                        else "needs_review"
+                    )
+                    rule_reason = (
+                        str(rejected_entry["reason"])
+                        if rejected_entry.get("reason")
+                        else None
+                    )
+                elif room_devices:
                     dev_rule_id = str(room_devices[0].get("rule_id") or "")
                     matched_rule_dict = rules_by_id.get(dev_rule_id)
                     rule_status = (

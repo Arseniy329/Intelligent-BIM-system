@@ -923,8 +923,10 @@ def _effective_grid_cap(
     est_nx = max(1, math.ceil(length_l / step))
     est_ny = max(1, math.ceil(width_w / step))
     est_total = est_nx * est_ny
-    # Allow slight extra headroom above both n_min and estimated grid count.
-    return min(max(n_min + 4, est_total + 4, 12), 200)
+    # Allow enough headroom to try one step denser along both axes (e.g. when
+    # a non-convex room or interior hole drops grid points from est_nx * est_ny).
+    headroom = max(est_total + 4, (est_nx + 1) * (est_ny + 1))
+    return min(max(n_min + 4, headroom, 12), 200)
 
 
 def _symmetric_grid_candidates(
