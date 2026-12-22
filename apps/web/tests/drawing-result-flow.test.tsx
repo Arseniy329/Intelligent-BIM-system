@@ -13,7 +13,7 @@ const { viewer } = vi.hoisted(() => ({ viewer: vi.fn() }));
 vi.mock("@/components/drawing/drawing-viewer", () => ({
   DrawingViewer: (props: DrawingViewerProps) => {
     viewer(props);
-    return <div data-testid="viewer" data-source={props.url} />;
+    return <div data-testid="viewer" data-source={props.url}>{props.workPanel}</div>;
   },
 }));
 vi.mock("@/lib/supabase/client", () => ({ createClient: () => ({ auth: {
@@ -128,6 +128,7 @@ it("blocks duplicate process clicks and simultaneous placement", async () => {
   const button = await screen.findByRole("button", { name: "Обробити" });
   fireEvent.click(button);
   fireEvent.click(button);
+  expect(await screen.findByText(/Обробляємо DXF/)).toBeVisible();
   await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
   expect(screen.getByRole("button", { name: "Розмістити" })).toBeDisabled();
   current = rooms;
@@ -161,8 +162,48 @@ it("does not place or report success for an empty room result", async () => {
   current = { ...rooms, rooms: [] };
   mount();
   await screen.findByText("Приміщень не знайдено.");
+  expect(screen.getByRole("link", { name: "Як підготувати DXF" })).toHaveAttribute("href", "/dxf-guide");
+  expect(screen.getByText("Немає кімнат для підтвердження.")).toBeVisible();
+  expect(screen.queryByText(/Усі кімнати підтверджено|0 із 0 підтверджено/)).toBeNull();
   expect(screen.getByRole("button", { name: "Розмістити" })).toBeDisabled();
   expect(screen.getByRole("button", { name: "Завантажити DXF результату" })).toBeDisabled();
+});
+
+it("DR-02: blocks placement and room confirmation on stale confirmed rooms after failed reprocess (real API shape)", async () => {
+  current = {
+    ...rooms,
+    drawing: { ...rooms.drawing, status: "error", errorMessage: "MemoryError" },
+    rooms: rooms.rooms.map((r) => ({ ...r, confirmed: true, type: "office", height: 3 })),
+  };
+  mount();
+  expect(await screen.findByText(/забракло пам’яті/)).toBeVisible();
+  expect(screen.getByRole("button", { name: "Розмістити" })).toBeDisabled();
+  expect(screen.queryByRole("button", { name: "Розмістити прилади" })).toBeNull();
+  expect(screen.getByText("Помилка обробки. Підтвердження недоступне.")).toBeVisible();
+  expect(screen.queryByText(/Усі кімнати підтверджено/)).toBeNull();
+});
+
+it("surfaces public MemoryError from POST /process and hides unknown internal details", async () => {
+  let processDetail = "MemoryError";
+  fetchMock.mockImplementation(async (input: URL | string, init?: RequestInit) => {
+    const url = new URL(String(input));
+    if (url.pathname.endsWith("/process") && init?.method === "POST") {
+      return Response.json({ detail: processDetail }, { status: 500 });
+    }
+    if (url.pathname.endsWith("/room-types")) return Response.json([{ code: "office", name: "Офіс", examples: [] }]);
+    if (url.pathname.endsWith("/findings") || url.pathname.endsWith("/rules") || url.pathname.endsWith("/zones") || url.pathname.endsWith("/exits")) {
+      return Response.json([]);
+    }
+    return Response.json(current);
+  });
+  mount();
+  fireEvent.click(await screen.findByRole("button", { name: "Обробити" }));
+  expect(await screen.findByText(/забракло пам’яті/)).toBeVisible();
+
+  processDetail = "SECRET_SQL_ERROR_TOKEN";
+  fireEvent.click(screen.getByRole("button", { name: "Обробити" }));
+  expect(await screen.findByText(/Сервер не зміг виконати запит/)).toBeVisible();
+  expect(screen.queryByText(/SECRET_SQL_ERROR_TOKEN/)).toBeNull();
 });
 
 it("DR-05: shows explicit «Повторити обробку» and «Замінити файл» recovery on failed drawing, retries process, handles retry errors, and invalidates cache", async () => {

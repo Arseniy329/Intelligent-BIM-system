@@ -16,11 +16,11 @@ type EditorProps = {
   rulesError?: boolean;
   editor: PlanEditor; rooms: Room[]; devices: Device[]; selectedRoomId: string | null;
   selectRoom: (id: string | null) => void; devicesEditable: boolean; disabled: boolean;
-  mode?: "rooms" | "devices"; onTable?: () => void;
+  mode?: "rooms" | "devices"; onTable?: () => void; processingFailed?: boolean;
 };
 
-export function PlanWorkPanel({ editor: e, rooms, devices, selectedRoomId, selectRoom, devicesEditable, disabled, mode = "rooms", onPlace, placementDisabled, onExit, viewerReady = true, hiddenDeviceTypes = [] }: EditorProps & {
-  viewerReady?: boolean; hiddenDeviceTypes?: string[];
+export function PlanWorkPanel({ editor: e, rooms, devices, selectedRoomId, selectRoom, devicesEditable, disabled, mode = "rooms", onPlace, placementDisabled, onExit, viewerReady = true, hiddenDeviceTypes = [], processingFailed = false }: EditorProps & {
+  viewerReady?: boolean; hiddenDeviceTypes?: string[]; processingFailed?: boolean;
   onPlace?: () => void; placementDisabled?: boolean; onExit?: () => void;
 }) {
   const blocked = disabled || e.blocked;
@@ -38,10 +38,14 @@ export function PlanWorkPanel({ editor: e, rooms, devices, selectedRoomId, selec
           : devices.map((device, index) => <option key={device.id} value={device.id}>{index + 1}. {DEVICE_LABELS[device.type] ?? "Невідомий тип"}</option>)}
       </select>
     </label>
-    <button disabled={blocked || mode === "devices" && !devicesEditable} onClick={() => mode === "rooms" ? e.beginRoom() : e.beginDevice()}>
+    <button disabled={blocked || (mode === "rooms" && processingFailed) || (mode === "devices" && !devicesEditable)} onClick={() => mode === "rooms" ? e.beginRoom() : e.beginDevice()}>
       {mode === "rooms" ? "Додати кімнату" : "Додати прилад"}
     </button>
-    {mode === "rooms" ? <>
+    {mode === "rooms" ? processingFailed || !rooms.length ? (
+      <small role="status">{e.draft ? "Є незбережені зміни" : processingFailed
+        ? "Помилка обробки. Підтвердження недоступне."
+        : "Немає кімнат для підтвердження."}</small>
+    ) : <>
       <p>{rooms.filter(room => room.confirmed).length} із {rooms.length} підтверджено</p>
       <small>{e.draft ? "Є незбережені зміни" : rooms.some(room => !room.confirmed) ? "Перевірте решту кімнат" : "Усі кімнати підтверджено"}</small>
       <button className={styles.primary} disabled={blocked || !rooms.some(room => !room.confirmed)} onClick={e.confirmAll}>Підтвердити всі</button>
@@ -58,7 +62,7 @@ export function PlanWorkPanel({ editor: e, rooms, devices, selectedRoomId, selec
   </fieldset>;
 }
 
-export function PlanEditorPanel({ editor: e, rooms, devices, selectedRoomId, devicesEditable, disabled, mode = "rooms", onTable, rules, rulesLoading, rulesError, roomTypes }: EditorProps) {
+export function PlanEditorPanel({ editor: e, rooms, devices, selectedRoomId, devicesEditable, disabled, mode = "rooms", onTable, rules, rulesLoading, rulesError, roomTypes, processingFailed = false }: EditorProps) {
   const room = rooms.find(item => item.id === selectedRoomId);
   const device = devices.find(item => item.id === e.selectedDeviceId);
   const deviceRoom = device && rooms.find(item => item.id === device.roomId);
@@ -79,9 +83,10 @@ export function PlanEditorPanel({ editor: e, rooms, devices, selectedRoomId, dev
         <p>{getRoomTypeName(room.type, roomTypes) ?? "Недостатньо даних"}</p>
         <p className={styles.secondary}>{room.confirmed ? "Підтверджено" : "Не підтверджено"} · {room.source === "manual" ? "Вручну" : "Автоматично"}</p>
         <p>{room.area.toLocaleString("uk-UA")} м²{room.height != null ? ` · ${room.height.toLocaleString("uk-UA", { minimumFractionDigits: 2 })} м` : ""}</p>
-        <button className={styles.primary} disabled={blocked || room.confirmed} onClick={() => e.confirm(room.id)}>Підтвердити кімнату</button>
-        <button disabled={blocked} aria-label="Змінити контур" onClick={() => e.beginRoom(room)}>Редагувати контур</button>
-        <div className={styles.actionRow}><button className={styles.danger} aria-label="Видалити приміщення" disabled={blocked} onClick={() => e.requestDelete("room", room.id)}>Видалити</button>
+        {processingFailed && <small role="status">Помилка обробки. Підтвердження та редагування застарілих приміщень недоступні.</small>}
+        <button className={styles.primary} disabled={blocked || room.confirmed || processingFailed} onClick={() => e.confirm(room.id)}>Підтвердити кімнату</button>
+        <button disabled={blocked || processingFailed} aria-label="Змінити контур" onClick={() => e.beginRoom(room)}>Редагувати контур</button>
+        <div className={styles.actionRow}><button className={styles.danger} aria-label="Видалити приміщення" disabled={blocked || processingFailed} onClick={() => e.requestDelete("room", room.id)}>Видалити</button>
           {onTable && <button disabled={blocked} onClick={onTable}>У таблиці ↗</button>}</div>
       </>}
       {!draft && mode === "devices" && device && <>

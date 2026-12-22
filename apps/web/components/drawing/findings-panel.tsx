@@ -70,11 +70,11 @@ export type FindingsPanelProps = {
   markerActivation?: Pick<Finding, "id" | "severity"> | null;
   findings: Finding[]; rooms: Room[]; devices: Device[]; selectedId: string | null;
   onSelect: (finding: Finding) => void; loading?: boolean; error?: unknown;
-  checked: boolean; retry: () => void; blocked?: boolean;
+  processingFailed?: boolean; emptyResult?: boolean; checked: boolean; retry: () => void; blocked?: boolean;
   rules?: Rule[]; rulesLoading?: boolean; rulesError?: boolean; retryRules?: () => void;
 };
 
-export function FindingsPanel({ findings, rooms, devices, selectedId, markerActivation = null, onSelect, loading, error, checked, retry, blocked,
+export function FindingsPanel({ findings, rooms, devices, selectedId, markerActivation = null, onSelect, loading, error, processingFailed, emptyResult, checked, retry, blocked,
   rules = [], rulesLoading, rulesError, retryRules }: FindingsPanelProps) {
   const [filterState, setFilter] = useState<{ value: Finding["severity"] | "all"; activation: typeof markerActivation }>({ value: "all", activation: markerActivation });
   const [ruleId, setRuleId] = useState<string | null>(null);
@@ -88,7 +88,9 @@ export function FindingsPanel({ findings, rooms, devices, selectedId, markerActi
   useEffect(() => { selectedRow.current?.scrollIntoView?.({ block: "nearest" }); }, [selectedId, markerActivation, loading]);
   return <section className={styles.panel} aria-label="Порушення" aria-busy={loading}>
     <h3>Порушення</h3>
-    {loading ? <p role="status">Завантаження результатів перевірки…</p> : error ? <div role="alert"><p>{drawingErrorMessage(error)}</p><Button variant="outline" onClick={retry}>Повторити перевірку</Button></div> : <>
+    {processingFailed ? <p role="alert">Перевірку не виконано через помилку обробки. Повторіть обробку або замініть файл.</p>
+      : emptyResult ? <p role="status">Немає приміщень для перевірки.</p>
+      : loading ? <p role="status">Завантаження результатів перевірки…</p> : error ? <div role="alert"><p>{drawingErrorMessage(error)}</p><Button variant="outline" onClick={retry}>Повторити перевірку</Button></div> : <>
       {!checked && <p role="status">Перевірку ще не завершено.</p>}
       {checked && findings.length === 0 && <p role="status">Порушень не знайдено</p>}
       {findings.length > 0 && <>

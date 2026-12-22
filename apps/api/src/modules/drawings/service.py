@@ -14,10 +14,12 @@ from src.modules.cad.writer import DEFAULT_DEVICE_TYPE, add_devices_to_dxf
 from src.modules.drawings.schemas import DrawingListItem, DrawingStatus
 
 _CONTRACT_STATUSES: dict[str, DrawingStatus] = {
+    "pending": DrawingStatus.pending,
     "uploaded": DrawingStatus.uploaded,
     "processing": DrawingStatus.processing,
     "processed": DrawingStatus.processed,
     "failed": DrawingStatus.failed,
+    "error": DrawingStatus.failed,
 }
 
 
