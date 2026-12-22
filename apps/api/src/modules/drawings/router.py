@@ -1,7 +1,7 @@
 import logging
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, cast
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -276,7 +276,7 @@ def _is_unique_violation(exc: Exception) -> bool:
 def _create_signed_upload_url(
     supabase: Client, storage_path: str, *, upsert: bool = False
 ) -> str:
-    bucket = supabase.storage.from_(settings.SUPABASE_STORAGE_BUCKET)
+    bucket: Any = cast(Any, supabase.storage.from_(settings.SUPABASE_STORAGE_BUCKET))
     try:
         if upsert:
             try:
@@ -434,7 +434,13 @@ async def create_drawing(
                     status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                     detail="Failed to create drawing record",
                 )
-            drawing_data = inserted.data[0]
+            first_inserted = inserted.data[0]
+            if not isinstance(first_inserted, dict):
+                raise HTTPException(
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    detail="Unexpected response shape from database",
+                )
+            drawing_data = first_inserted
 
     if not isinstance(drawing_data, dict):
         raise HTTPException(
