@@ -132,6 +132,16 @@ async def update_room(
     elif "is_confirmed" in changed:
         values["confirmed"] = payload.is_confirmed
 
+    if values.get("confirmed") is True and str(drawing.get("status") or "") in {
+        "error",
+        "failed",
+        "pending",
+    }:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Drawing processing failed; reprocess before confirming rooms",
+        )
+
     updated = first_row(
         supabase.table("rooms").update(values).eq("id", str(room_id)).execute()
     )
@@ -208,6 +218,11 @@ async def confirm_rooms(
 ) -> list[Room]:
     """Confirm the outlines of all rooms of the drawing."""
     drawing = get_drawing_for_user(supabase, drawing_id, current_user)
+    if str(drawing.get("status") or "") in {"error", "failed", "pending"}:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Drawing processing failed; reprocess before confirming rooms",
+        )
 
     rows = all_rows(
         supabase.table("rooms")

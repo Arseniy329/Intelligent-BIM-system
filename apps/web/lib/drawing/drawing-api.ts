@@ -98,6 +98,9 @@ const publicErrors: Record<string, string> = {
   CADParsingError: "Не вдалося прочитати DXF. Перевірте формат і вміст файла.",
   "No rooms found for this drawing": "Приміщень не знайдено. Спочатку виконайте обробку креслення.",
   "No fire safety rules available": "Правила розміщення недоступні. Зверніться до адміністратора.",
+  "Drawing processing failed; reprocess before placement": "Остання обробка завершилася помилкою. Повторіть обробку перед розміщенням.",
+  "Drawing processing failed; reprocess before confirming rooms": "Остання обробка завершилася помилкою. Повторіть обробку перед підтвердженням приміщень.",
+  "Drawing file upload is not completed": "Завантаження файлу не завершено. Завантажте DXF-файл ще раз.",
 };
 
 // Persisted errorMessage may contain raw backend exceptions. Only known public

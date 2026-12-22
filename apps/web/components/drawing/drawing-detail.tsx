@@ -311,6 +311,11 @@ function DrawingDetailContent({
   }) ?? [];
   const roomBlockingReasons = getRoomBlockingReasons(mappedRooms, false, new Set(features.data?.zones.map(zone => zone.roomId)));
   const editBlockingReasons: string[] = [];
+  if (isProcessingError) {
+    editBlockingReasons.push(
+      "Остання обробка завершилася помилкою. Повторіть обробку перед розміщенням"
+    );
+  }
   if (editor.blocked) editBlockingReasons.push("Збережіть або скасуйте зміни плану перед розміщенням");
   if (updateRoomMutation.isPending) {
     editBlockingReasons.push("Триває збереження даних...");
@@ -382,6 +387,7 @@ function DrawingDetailContent({
                 state.detail.isFetching ||
                 !result?.rooms.length ||
                 metadata.status === "pending" ||
+                isProcessingError ||
                 hasPlacementBlocking
               }
               title={
@@ -427,6 +433,17 @@ function DrawingDetailContent({
             <p className="font-semibold">{state.currentJob?.status === "queued" ? "Креслення в черзі" : "Обробляємо DXF і шукаємо приміщення"}</p>
             <p className="mt-1">Для великих файлів це може тривати до 5 хвилин.</p>
           </div>
+        </div>
+      ) : metadata.status === "pending" ? (
+        <div role="alert" data-slot="upload-incomplete-banner" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950">
+          <div className="flex items-start gap-3">
+            <Info className="mt-0.5 size-5 shrink-0" aria-hidden="true" />
+            <div>
+              <p className="font-semibold">Завантаження файлу не завершено</p>
+              <p className="mt-1">Файл DXF ще не підтверджено у сховищі. Повторіть завантаження, щоб перейти до обробки.</p>
+            </div>
+          </div>
+          <Link className={primaryButton} href="/upload">Повторити завантаження</Link>
         </div>
       ) : readyToProcess && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 text-sm">
@@ -665,7 +682,7 @@ function DrawingDetailContent({
                 processingFailed={!processingNow && (isProcessingError || !!state.process.error)} emptyResult={emptyRooms}
                 error={findings.error} checked={metadata.status === "processed" && !!result?.rooms.length} retry={() => void findings.refetch()}
                 blocked={editor.blocked} rules={rules.isError || rules.isFetching ? undefined : rules.data} rulesLoading={rules.isFetching} rulesError={rules.isError} retryRules={() => void rules.refetch()} /> : <>
-              {result && !demo ? <PlanEditorPanel roomTypes={roomTypes.data} rulesLoading={rules.isFetching} rulesError={rules.isError} rules={rules.isError ? undefined : rules.data} mode={mode} onTable={() => navigateTab("rooms")} editor={editor} rooms={result.rooms} devices={result.devices} selectedRoomId={selectedRoomId}
+              {result && !demo ? <PlanEditorPanel processingFailed={isProcessingError} roomTypes={roomTypes.data} rulesLoading={rules.isFetching} rulesError={rules.isError} rules={rules.isError ? undefined : rules.data} mode={mode} onTable={() => navigateTab("rooms")} editor={editor} rooms={result.rooms} devices={result.devices} selectedRoomId={selectedRoomId}
                 selectRoom={setSelectedRoomId} devicesEditable={metadata.status === "processed"} disabled={state.busy || updateRoomMutation.isPending || state.detail.isFetching} />
                 : <section className={workspaceStyles.detailsCard}><h3>Деталі приміщення</h3><div>
                   {selectedRoomId ? <><strong>{result?.rooms.find(room => room.id === selectedRoomId)?.name}</strong><p>{result?.rooms.find(room => room.id === selectedRoomId)?.area} м²</p></>
@@ -767,14 +784,14 @@ function DrawingDetailContent({
                 navigateTab("plan");
               }}
               onEditRoom={(room) => { if (!editor.blocked) setEditingRoom(room); }}
-              onConfirmRoom={async (room) => {
+              onConfirmRoom={isProcessingError ? undefined : async (room) => {
                 if (!room.id || editor.blocked) return;
                 await updateRoomMutation.mutateAsync({
                   roomId: room.id,
                   patch: { confirmed: true },
                 });
               }}
-              onConfirmAllRooms={async () => {
+              onConfirmAllRooms={isProcessingError ? undefined : async () => {
                 const unconfirmed = mappedRooms.filter(
                   (r): r is typeof r & { id: string } =>
                     Boolean((!r.isConfirmed || r.status === "unconfirmed") && r.id)

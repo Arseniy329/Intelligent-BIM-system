@@ -246,17 +246,19 @@ export async function listDrawings(
 
 /**
  * Creates a drawing record via authenticated apiFetch.
- * Sends ONLY the fields accepted by FastAPI's CreateDrawingRequest:
- * `original_file_name` and `units`.
+ * Sends `original_file_name`, `units`, and an optional idempotency key `client_upload_id`.
  */
 export async function createDrawing(
-  input: { fileName: string; units: RequestedDrawingUnits },
+  input: { fileName: string; units: RequestedDrawingUnits; clientUploadId?: string },
   signal?: AbortSignal,
 ): Promise<NormalizedCreateDrawingResponse> {
-  const payload = {
+  const payload: Record<string, unknown> = {
     original_file_name: input.fileName,
     units: input.units,
   };
+  if (input.clientUploadId) {
+    payload.client_upload_id = input.clientUploadId;
+  }
 
   const response = await apiFetch(DRAWINGS_API_PATH, {
     method: "POST",
@@ -280,4 +282,67 @@ export async function createDrawing(
 
   const rawJson = (await response.json()) as Record<string, unknown>;
   return normalizeCreateDrawingResponse(rawJson);
+}
+
+/**
+ * Renews a signed upload URL for the SAME pending drawing ID and storage path.
+ */
+export async function refreshDrawingUploadUrl(
+  drawingId: string,
+  signal?: AbortSignal,
+): Promise<NormalizedCreateDrawingResponse> {
+  const response = await apiFetch(`${DRAWINGS_API_PATH}/${encodeURIComponent(drawingId)}/upload-url`, {
+    method: "POST",
+    signal,
+  });
+
+  if (!response.ok) {
+    let errorDetail = "";
+    try {
+      const errData = await response.json();
+      errorDetail = errData?.detail || errData?.message || "";
+    } catch {
+      // Ignore JSON parsing errors for non-JSON responses
+    }
+    throw new ApiHttpError(response.status, errorDetail);
+  }
+
+  const rawJson = (await response.json()) as Record<string, unknown>;
+  return normalizeCreateDrawingResponse(rawJson);
+}
+
+/**
+ * Confirms that uploaded bytes exist in Storage and transitions drawing status
+ * from `pending` to `uploaded`.
+ */
+export async function completeDrawingUpload(
+  drawingId: string,
+  expectedSizeBytes?: number,
+  signal?: AbortSignal,
+): Promise<NormalizedDrawingRecord> {
+  const body = expectedSizeBytes !== undefined
+    ? JSON.stringify({ expected_size_bytes: expectedSizeBytes })
+    : undefined;
+
+  const response = await apiFetch(`${DRAWINGS_API_PATH}/${encodeURIComponent(drawingId)}/complete-upload`, {
+    method: "POST",
+    headers: body ? { "Content-Type": "application/json" } : undefined,
+    body,
+    signal,
+  });
+
+  if (!response.ok) {
+    let errorDetail = "";
+    try {
+      const errData = await response.json();
+      errorDetail = errData?.detail || errData?.message || "";
+    } catch {
+      // Ignore JSON parsing errors for non-JSON responses
+    }
+    throw new ApiHttpError(response.status, errorDetail);
+  }
+
+  const rawJson = (await response.json()) as Record<string, unknown>;
+  const rawDrawing = (rawJson?.drawing as Record<string, unknown>) || rawJson;
+  return normalizeDrawingRecord(rawDrawing);
 }

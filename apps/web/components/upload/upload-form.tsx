@@ -15,6 +15,8 @@ import type { RequestedDrawingUnits } from "@bim/contracts";
 import { useErrorToast } from "@/components/ui/error-toast-provider";
 import {
   createDrawing,
+  refreshDrawingUploadUrl,
+  completeDrawingUpload,
   ApiAuthenticationError,
   ApiConfigurationError,
   ApiHttpError,
@@ -29,14 +31,76 @@ const uploadTimeout = "Час очікування завантаження ви
 type UploadStep = "idle" | "creating" | "uploading" | "success" | "error";
 
 type CachedDrawingUpload = {
+  clientUploadId: string;
   drawingId: string;
   uploadUrl: string;
   path: string;
   fileName: string;
   fileSize: number;
+  lastModified: number;
   units: RequestedDrawingUnits;
   expiresAt: number;
+  needsUrlRefresh?: boolean;
+  putUncertain?: boolean;
 };
+
+type PersistedUploadAttempt = {
+  clientUploadId: string;
+  drawingId?: string;
+  path?: string;
+};
+
+const UPLOAD_ATTEMPT_STORAGE_PREFIX = "bim:upload-attempt:";
+
+function attemptStorageKey(file: File, units: RequestedDrawingUnits): string {
+  return `${UPLOAD_ATTEMPT_STORAGE_PREFIX}${file.name}:${file.size}:${file.lastModified}:${units}`;
+}
+
+function generateUploadId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === "x" ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+}
+
+function readPersistedAttempt(file: File, units: RequestedDrawingUnits): PersistedUploadAttempt | null {
+  try {
+    const raw = window.sessionStorage.getItem(attemptStorageKey(file, units));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PersistedUploadAttempt>;
+    if (typeof parsed.clientUploadId === "string" && parsed.clientUploadId) {
+      return {
+        clientUploadId: parsed.clientUploadId,
+        drawingId: typeof parsed.drawingId === "string" && parsed.drawingId ? parsed.drawingId : undefined,
+        path: typeof parsed.path === "string" && parsed.path ? parsed.path : undefined,
+      };
+    }
+  } catch {
+    // Ignore storage errors (private mode / SSR)
+  }
+  return null;
+}
+
+function writePersistedAttempt(file: File, units: RequestedDrawingUnits, attempt: PersistedUploadAttempt): void {
+  try {
+    // Never persist signed URLs or tokens — only the logical attempt & drawing ID.
+    window.sessionStorage.setItem(attemptStorageKey(file, units), JSON.stringify(attempt));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function clearPersistedAttempt(file: File, units: RequestedDrawingUnits): void {
+  try {
+    window.sessionStorage.removeItem(attemptStorageKey(file, units));
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 function formatBytes(bytes: number): string {
   if (bytes <= 0) return "0 Б";
@@ -201,75 +265,168 @@ export function UploadForm() {
     const abortController = new AbortController();
     abortControllerRef.current = abortController;
 
+    let activeCache: CachedDrawingUpload | null =
+      cachedUpload &&
+      cachedUpload.fileName === file.name &&
+      cachedUpload.fileSize === file.size &&
+      cachedUpload.lastModified === file.lastModified &&
+      cachedUpload.units === units
+        ? cachedUpload
+        : null;
+
+    const finishSuccess = (drawingId: string) => {
+      setProgress(100);
+      setStep("success");
+      setCachedUpload(null);
+      clearPersistedAttempt(file, units);
+      router.push(`/drawings/${drawingId}`);
+    };
+
     try {
-      let targetDrawingId: string;
-      let targetUploadUrl: string;
+      const persisted = readPersistedAttempt(file, units);
+      const clientUploadId = activeCache?.clientUploadId ?? persisted?.clientUploadId ?? generateUploadId();
+      writePersistedAttempt(file, units, {
+        clientUploadId,
+        drawingId: activeCache?.drawingId ?? persisted?.drawingId,
+        path: activeCache?.path ?? persisted?.path,
+      });
 
-      // Safe retry: check if an existing drawing record and signed URL can be reused
+      let targetDrawingId = activeCache?.drawingId ?? persisted?.drawingId ?? "";
+      let targetUploadUrl = activeCache?.uploadUrl ?? "";
+      let targetPath = activeCache?.path ?? persisted?.path ?? "";
+      let alreadyUploaded = false;
+
+      // If a previous PUT failed uncertainly (network/timeout), check if bytes
+      // already landed in Storage before re-uploading or issuing a new URL.
+      if (targetDrawingId && activeCache?.putUncertain) {
+        try {
+          await completeDrawingUpload(targetDrawingId, file.size, abortController.signal);
+          finishSuccess(targetDrawingId);
+          return;
+        } catch (verifyErr: unknown) {
+          if (verifyErr instanceof DOMException && verifyErr.name === "AbortError") {
+            throw verifyErr;
+          }
+          if (!(verifyErr instanceof ApiHttpError && verifyErr.statusCode === 409)) {
+            throw verifyErr;
+          }
+        }
+      }
+
+      // Step 1: Ensure drawing record & valid signed upload URL for this logical attempt
       const now = Date.now();
-      const canReuseUpload =
-        cachedUpload &&
-        cachedUpload.fileName === file.name &&
-        cachedUpload.fileSize === file.size &&
-        cachedUpload.units === units &&
-        cachedUpload.expiresAt > now + 60_000; // at least 1 minute remaining
+      const hasValidSignedUrl =
+        Boolean(targetDrawingId) &&
+        Boolean(targetUploadUrl) &&
+        !activeCache?.needsUrlRefresh &&
+        (activeCache?.expiresAt ?? 0) > now + 60_000;
 
-      if (canReuseUpload) {
-        targetDrawingId = cachedUpload.drawingId;
-        targetUploadUrl = cachedUpload.uploadUrl;
-      } else {
-        // Step 1: Create drawing record via authenticated API boundary
-        // Sends ONLY the fields accepted by FastAPI: original_file_name and units.
+      if (!hasValidSignedUrl) {
         setStep("creating");
         setProgress(0);
         setLoadedBytes(0);
         setTotalBytes(file.size);
 
-        const response = await createDrawing(
-          {
+        if (targetDrawingId) {
+          // Renew signed URL for the SAME drawing ID and storage path (no duplicate row)
+          try {
+            const refreshed = await refreshDrawingUploadUrl(targetDrawingId, abortController.signal);
+            targetDrawingId = refreshed.drawing.id;
+            targetUploadUrl = refreshed.upload.url;
+            targetPath = refreshed.upload.path;
+            alreadyUploaded = refreshed.drawing.status === "uploaded";
+
+            activeCache = {
+              clientUploadId,
+              drawingId: targetDrawingId,
+              uploadUrl: targetUploadUrl,
+              path: targetPath,
+              fileName: file.name,
+              fileSize: file.size,
+              lastModified: file.lastModified,
+              units,
+              expiresAt: Date.now() + refreshed.upload.expiresInSeconds * 1000,
+              needsUrlRefresh: false,
+              putUncertain: false,
+            };
+            setCachedUpload(activeCache);
+            writePersistedAttempt(file, units, { clientUploadId, drawingId: targetDrawingId, path: targetPath });
+          } catch (refreshErr: unknown) {
+            if (refreshErr instanceof ApiHttpError && refreshErr.statusCode === 409) {
+              // Drawing is already marked uploaded on the server; confirm and navigate.
+              await completeDrawingUpload(targetDrawingId, file.size, abortController.signal);
+              finishSuccess(targetDrawingId);
+              return;
+            }
+            throw refreshErr;
+          }
+        } else {
+          // Idempotent create: sends client_upload_id so retrying after 504 returns the same row
+          const response = await createDrawing(
+            {
+              fileName: file.name,
+              units,
+              clientUploadId,
+            },
+            abortController.signal,
+          );
+
+          targetDrawingId = response.drawing.id;
+          targetUploadUrl = response.upload.url;
+          targetPath = response.upload.path;
+          alreadyUploaded = response.drawing.status === "uploaded";
+
+          if (!targetDrawingId || (!alreadyUploaded && !targetUploadUrl)) {
+            throw new Error("Сервер повернув некоректні дані для завантаження файлу.");
+          }
+
+          activeCache = {
+            clientUploadId,
+            drawingId: targetDrawingId,
+            uploadUrl: targetUploadUrl,
+            path: targetPath,
             fileName: file.name,
+            fileSize: file.size,
+            lastModified: file.lastModified,
             units,
-          },
-          abortController.signal,
-        );
-
-        targetDrawingId = response.drawing.id;
-        targetUploadUrl = response.upload.url;
-
-        if (!targetDrawingId || !targetUploadUrl) {
-          throw new Error("Сервер повернув некоректні дані для завантаження файлу.");
+            expiresAt: Date.now() + response.upload.expiresInSeconds * 1000,
+            needsUrlRefresh: false,
+            putUncertain: false,
+          };
+          setCachedUpload(activeCache);
+          writePersistedAttempt(file, units, { clientUploadId, drawingId: targetDrawingId, path: targetPath });
         }
-
-        setCachedUpload({
-          drawingId: targetDrawingId,
-          uploadUrl: targetUploadUrl,
-          path: response.upload.path,
-          fileName: file.name,
-          fileSize: file.size,
-          units,
-          expiresAt: Date.now() + response.upload.expiresInSeconds * 1000,
-        });
       }
 
       // Step 2: Upload selected file bytes directly from browser to Supabase Storage
-      setStep("uploading");
+      if (!alreadyUploaded) {
+        setStep("uploading");
+        try {
+          await uploadFileToSignedUrl({
+            url: targetUploadUrl,
+            file,
+            signal: abortController.signal,
+            onProgress: (pct, loaded, total) => {
+              setProgress(pct);
+              setLoadedBytes(loaded);
+              setTotalBytes(total);
+            },
+          });
+        } catch (uploadErr: unknown) {
+          if (uploadErr instanceof StorageUploadError && uploadErr.statusCode === 409) {
+            // Object may already exist at this storage_path from an earlier attempt whose
+            // response was lost — verify via complete-upload before failing.
+            await completeDrawingUpload(targetDrawingId, file.size, abortController.signal);
+            finishSuccess(targetDrawingId);
+            return;
+          }
+          throw uploadErr;
+        }
+      }
 
-      await uploadFileToSignedUrl({
-        url: targetUploadUrl,
-        file,
-        signal: abortController.signal,
-        onProgress: (pct, loaded, total) => {
-          setProgress(pct);
-          setLoadedBytes(loaded);
-          setTotalBytes(total);
-        },
-      });
-
-      // Step 3: Success -> navigate to /drawings/[id]
-      setProgress(100);
-      setStep("success");
-      setCachedUpload(null);
-      router.push(`/drawings/${targetDrawingId}`);
+      // Step 3: Verify bytes in Storage and transition drawing pending -> uploaded
+      await completeDrawingUpload(targetDrawingId, file.size, abortController.signal);
+      finishSuccess(targetDrawingId);
     } catch (err: unknown) {
       if (err instanceof DOMException && err.name === "AbortError") {
         return;
@@ -286,17 +443,27 @@ export function UploadForm() {
         message = sizeError;
       } else if ((err instanceof ApiHttpError || err instanceof StorageUploadError) &&
         (err.statusCode === 408 || err.statusCode === 504)) {
+        if (err instanceof StorageUploadError && activeCache) {
+          setCachedUpload({ ...activeCache, putUncertain: true });
+        }
         message = uploadTimeout;
       } else if (err instanceof ApiHttpError) {
         if (err.statusCode === 401) message = "Сеанс завершився. Увійдіть знову.";
         else if (err.statusCode === 403) message = "Немає доступу до завантаження креслень. Зверніться до адміністратора.";
+        else if (err.statusCode === 409) message = "Файл не підтверджено у сховищі. Повторіть завантаження.";
         else if (err.statusCode === 422) message = "Перевірте назву DXF-файлу та одиниці вимірювання.";
         else message = "Не вдалося створити запис креслення. Спробуйте ще раз пізніше.";
       } else if (err instanceof StorageUploadError) {
         if (err.statusCode === 401 || err.statusCode === 403) {
-          setCachedUpload(null);
+          // Keep drawingId & storage path so retry renews the signed URL for the SAME drawing.
+          if (activeCache) {
+            setCachedUpload({ ...activeCache, uploadUrl: "", expiresAt: 0, needsUrlRefresh: true });
+          }
           message = "Доступ до сховища втрачено. Повторіть завантаження, щоб отримати нове посилання.";
         } else {
+          if (!err.statusCode && activeCache) {
+            setCachedUpload({ ...activeCache, putUncertain: true });
+          }
           message = err.statusCode
             ? "Сховище не прийняло файл. Перевірте DXF і спробуйте ще раз."
             : "Помилка мережі. Перевірте з’єднання та повторіть завантаження.";

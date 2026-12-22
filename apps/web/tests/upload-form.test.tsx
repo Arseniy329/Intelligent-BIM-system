@@ -7,12 +7,17 @@ import { StorageUploadError } from "@/lib/storage-upload";
 import { ApiHttpError } from "@/lib/api";
 import { drawingErrorMessage, processingErrorMessage } from "@/lib/drawing/drawing-api";
 
-const { create, upload, push, toast } = vi.hoisted(() => ({
-  create: vi.fn(), upload: vi.fn(), push: vi.fn(), toast: vi.fn(),
+const { create, refreshUrl, completeUpload, upload, push, toast } = vi.hoisted(() => ({
+  create: vi.fn(), refreshUrl: vi.fn(), completeUpload: vi.fn(), upload: vi.fn(), push: vi.fn(), toast: vi.fn(),
 }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push }) }));
 vi.mock("@/components/ui/error-toast-provider", () => ({ useErrorToast: () => ({ showErrorToast: toast }) }));
-vi.mock("@/lib/api", async importOriginal => ({ ...await importOriginal<typeof import("@/lib/api")>(), createDrawing: create }));
+vi.mock("@/lib/api", async importOriginal => ({
+  ...await importOriginal<typeof import("@/lib/api")>(),
+  createDrawing: create,
+  refreshDrawingUploadUrl: refreshUrl,
+  completeDrawingUpload: completeUpload,
+}));
 vi.mock("@/lib/storage-upload", async importOriginal => ({
   ...await importOriginal<typeof import("@/lib/storage-upload")>(), uploadFileToSignedUrl: upload,
 }));
@@ -27,7 +32,16 @@ function select(size: number) {
 const submit = () => screen.getByRole("button", { name: "Завантажити креслення" });
 beforeEach(() => {
   vi.resetAllMocks();
-  create.mockResolvedValue({ drawing: { id: "example" }, upload: { url: "/signed", expiresInSeconds: 600 } });
+  window.sessionStorage.clear();
+  create.mockResolvedValue({
+    drawing: { id: "example", status: "pending" },
+    upload: { url: "/signed", path: "u/a/plan.dxf", expiresInSeconds: 600 },
+  });
+  refreshUrl.mockResolvedValue({
+    drawing: { id: "example", status: "pending" },
+    upload: { url: "/signed-refreshed", path: "u/a/plan.dxf", expiresInSeconds: 600 },
+  });
+  completeUpload.mockResolvedValue({ id: "example", status: "uploaded" });
 });
 afterEach(cleanup);
 
@@ -88,6 +102,9 @@ it.each([["empty.dxf", ""], ["wrong.pdf", "PDF"]])("blocks invalid input %s", (n
 
 it("keeps a valid signed URL for network retry without exposing raw storage details", async () => {
   upload.mockRejectedValueOnce(new StorageUploadError("secret path")).mockResolvedValueOnce(undefined);
+  completeUpload
+    .mockRejectedValueOnce(new ApiHttpError(409, "Uploaded file not found in storage"))
+    .mockResolvedValueOnce({ id: "example", status: "uploaded" });
   render(<UploadForm />);
   select(120);
   fireEvent.click(submit());
@@ -97,4 +114,82 @@ it("keeps a valid signed URL for network retry without exposing raw storage deta
   await waitFor(() => expect(push).toHaveBeenCalledWith("/drawings/example"));
   expect(create).toHaveBeenCalledTimes(1);
   expect(upload).toHaveBeenCalledTimes(2);
+  expect(completeUpload).toHaveBeenCalledWith("example", 120, expect.any(AbortSignal));
+});
+
+it("renews signed URL for the same drawing ID after Storage 403 instead of creating a duplicate", async () => {
+  upload
+    .mockRejectedValueOnce(new StorageUploadError("expired token", 403))
+    .mockResolvedValueOnce(undefined);
+  render(<UploadForm />);
+  select(120);
+  fireEvent.click(submit());
+  expect(await screen.findByText(/Доступ до сховища втрачено/)).toBeVisible();
+  expect(push).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByRole("button", { name: "Спробувати знову" }));
+  await waitFor(() => expect(push).toHaveBeenCalledWith("/drawings/example"));
+
+  expect(create).toHaveBeenCalledTimes(1);
+  expect(refreshUrl).toHaveBeenCalledTimes(1);
+  expect(refreshUrl).toHaveBeenCalledWith("example", expect.any(AbortSignal));
+  expect(upload).toHaveBeenNthCalledWith(2, expect.objectContaining({ url: "/signed-refreshed" }));
+  expect(completeUpload).toHaveBeenCalledWith("example", 120, expect.any(AbortSignal));
+});
+
+it("reuses clientUploadId across 504 on create and page reload to avoid duplicate drawings", async () => {
+  create
+    .mockRejectedValueOnce(new ApiHttpError(504, "Gateway Timeout"))
+    .mockResolvedValueOnce({
+      drawing: { id: "example", status: "pending" },
+      upload: { url: "/signed", path: "u/a/plan.dxf", expiresInSeconds: 600 },
+    });
+  upload.mockResolvedValueOnce(undefined);
+
+  const file = Object.defineProperty(new File(["DXF"], "plan.dxf", { lastModified: 1700000000000 }), "size", { value: 256 });
+  const first = render(<UploadForm />);
+  fireEvent.change(document.querySelector('input[type="file"]')!, { target: { files: [file] } });
+  fireEvent.click(submit());
+  expect(await screen.findByText(/Час очікування/)).toBeVisible();
+  const firstClientUploadId = create.mock.calls[0][0].clientUploadId;
+  expect(firstClientUploadId).toBeTruthy();
+
+  // Simulate full page reload by unmounting and remounting UploadForm
+  first.unmount();
+  render(<UploadForm />);
+  fireEvent.change(document.querySelector('input[type="file"]')!, { target: { files: [file] } });
+  fireEvent.click(submit());
+  await waitFor(() => expect(push).toHaveBeenCalledWith("/drawings/example"));
+
+  expect(create).toHaveBeenCalledTimes(2);
+  expect(create.mock.calls[1][0].clientUploadId).toBe(firstClientUploadId);
+});
+
+it("completes without re-uploading when previous PUT timed out after bytes already reached storage", async () => {
+  upload.mockRejectedValueOnce(new StorageUploadError("timeout", 504));
+  completeUpload.mockResolvedValueOnce({ id: "example", status: "uploaded" });
+
+  render(<UploadForm />);
+  select(120);
+  fireEvent.click(submit());
+  expect(await screen.findByText(/Час очікування/)).toBeVisible();
+  expect(push).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByRole("button", { name: "Спробувати знову" }));
+  await waitFor(() => expect(push).toHaveBeenCalledWith("/drawings/example"));
+
+  expect(create).toHaveBeenCalledTimes(1);
+  expect(upload).toHaveBeenCalledTimes(1);
+  expect(completeUpload).toHaveBeenCalledTimes(1);
+});
+
+it("does not navigate when complete-upload fails with 409 (bytes not verified in storage)", async () => {
+  upload.mockResolvedValueOnce(undefined);
+  completeUpload.mockRejectedValueOnce(new ApiHttpError(409, "Uploaded file not found in storage"));
+
+  render(<UploadForm />);
+  select(120);
+  fireEvent.click(submit());
+  expect(await screen.findByText(/Файл не підтверджено у сховищі/)).toBeVisible();
+  expect(push).not.toHaveBeenCalled();
 });

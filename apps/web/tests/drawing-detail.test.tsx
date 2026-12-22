@@ -57,12 +57,29 @@ it.each([["panel-rule", "verified"], ["different-id", "needs_review"]])("require
   expect(render(<DrawingDetail id={result.drawing.id} initialTab="rooms" />, client)).toContain(`data-rule-status="${expected}"`);
 });
 
-it("DR-02: distinguishes a failed drawing from an unfinished or clean check", () => {
-  state.value.detail = { data: { ...result, drawing: { ...result.drawing, status: "failed", errorMessage: "MemoryError" } } };
+it("DR-02: distinguishes a failed drawing (real API status 'error') from an unfinished or clean check", () => {
+  state.value.detail = { data: { ...result, drawing: { ...result.drawing, status: "error", errorMessage: "MemoryError" } } };
   const html = render(<DrawingDetail id={result.drawing.id} initialTab="findings" />);
   expect(html).toContain("Перевірку не виконано через помилку обробки");
   expect(html).toContain("забракло пам’яті");
   expect(html).not.toMatch(/Перевірку ще не завершено|Порушень не знайдено/);
+});
+
+it("does not show upload-complete ready banner for pending drawings", () => {
+  state.value.detail = {
+    data: {
+      id: result.drawing.id,
+      ownerId: result.drawing.ownerId,
+      originalFileName: result.drawing.originalFileName,
+      storagePath: result.drawing.storagePath,
+      createdAt: result.drawing.createdAt,
+      units: "mm",
+      status: "pending",
+    },
+  };
+  const html = render(<DrawingDetail id={result.drawing.id} />);
+  expect(html).toContain("Завантаження файлу не завершено");
+  expect(html).not.toContain("Файл завантажено");
 });
 
 it("shows rooms without devices", () => {

@@ -1,13 +1,17 @@
 from datetime import datetime
 from enum import Enum
 from typing import Any, Literal
+from uuid import UUID
 
 from pydantic import BaseModel, Field
 
 from src.contracts.generated import DrawingResult
 
+MAX_UPLOAD_FILE_SIZE_BYTES = 50 * 1024 * 1024  # 50 MiB (52,428,800 bytes)
+
 
 class DrawingStatus(str, Enum):  # noqa: UP042
+    pending = "pending"
     uploaded = "uploaded"
     processing = "processing"
     processed = "processed"
@@ -23,6 +27,17 @@ DrawingUnits = Literal["mm", "m", "from_file"]
 class CreateDrawingRequest(BaseModel):
     original_file_name: str = Field(..., min_length=1)
     units: DrawingUnits = "mm"
+    client_upload_id: UUID | None = None
+
+
+class CompleteDrawingUploadRequest(BaseModel):
+    expected_size_bytes: int | None = Field(
+        default=None, gt=0, le=MAX_UPLOAD_FILE_SIZE_BYTES
+    )
+
+
+class CompleteDrawingUploadResponse(BaseModel):
+    drawing: "DrawingRecord"
 
 
 class UploadSignedUrl(BaseModel):

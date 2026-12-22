@@ -20,7 +20,12 @@ from src.contracts.generated import (
 )
 from src.core.auth import CurrentUser, get_current_user
 from src.core.config import get_settings
-from src.core.exceptions import BIMException
+from src.core.exceptions import (
+    BIMException,
+    CADParsingError,
+    LayerNotFoundError,
+    NoValidContoursError,
+)
 from src.infrastructure.storage import cleanup_file, download_dxf_to_tmp
 from src.infrastructure.supabase import get_supabase_client
 from src.modules.cad.exits import find_door_points, find_exit_points
@@ -28,6 +33,9 @@ from src.modules.cad.parser import parse_dxf_rooms_with_scale, read_dxf_document
 from src.modules.cad.writer import MCP_LAYER_NAME, SOUNDER_LAYER_NAME
 from src.modules.drawings.access import all_rows
 from src.modules.drawings.schemas import (
+    MAX_UPLOAD_FILE_SIZE_BYTES,
+    CompleteDrawingUploadRequest,
+    CompleteDrawingUploadResponse,
     CreateDrawingRequest,
     CreateDrawingResponse,
     DrawingDetailResponse,
@@ -137,16 +145,19 @@ def _update_processing_drawing_status(
     drawing_id: str,
     unit_scale_m: float,
     placement_report: dict[str, Any] | None,
+    *,
+    clear_error_message: bool = False,
 ) -> None:
     """Persist processing status, preserving unit_scale_m when possible."""
+    payload: dict[str, Any] = {
+        "status": "processing",
+        "unit_scale_m": unit_scale_m,
+        "placement_report": placement_report,
+    }
+    if clear_error_message:
+        payload["error_message"] = None
     try:
-        supabase.table("drawings").update(
-            {
-                "status": "processing",
-                "unit_scale_m": unit_scale_m,
-                "placement_report": placement_report,
-            }
-        ).eq("id", drawing_id).execute()
+        supabase.table("drawings").update(payload).eq("id", drawing_id).execute()
         return
     except Exception as exc:
         if not _is_missing_schema_error(exc):
@@ -214,35 +225,217 @@ def _map_db_to_drawing(drawing_data: dict[str, Any]) -> Drawing:
     )
 
 
+SIGNED_UPLOAD_URL_TTL_SECONDS = 3600
+
+
+def _public_processing_error_code(exc: Exception) -> str | None:
+    """Return a stable public error code for /process failures, never raw details."""
+    if isinstance(exc, MemoryError):
+        return "MemoryError"
+    if isinstance(exc, TimeoutError):
+        return "TimeoutError"
+    if isinstance(exc, LayerNotFoundError):
+        return "LayerNotFoundError"
+    if isinstance(exc, NoValidContoursError):
+        return "NoValidContoursError"
+    if isinstance(exc, CADParsingError):
+        return "CADParsingError"
+    return None
+
+
+def _persist_processing_error(
+    supabase: Client, drawing_id: str, error_code: str | None
+) -> None:
+    """Mark drawing status='error' and persist only a whitelisted public error code."""
+    try:
+        supabase.table("drawings").update(
+            {"status": "error", "error_message": error_code}
+        ).eq("id", drawing_id).execute()
+        return
+    except Exception as exc:
+        if not (_is_missing_schema_error(exc) or _is_undefined_column_error(exc)):
+            return
+    try:
+        supabase.table("drawings").update({"status": "error"}).eq(
+            "id", drawing_id
+        ).execute()
+    except Exception:
+        pass
+
+
+def _is_unique_violation(exc: Exception) -> bool:
+    parts = [str(exc)]
+    for attr in ("code", "message", "details", "hint"):
+        val = getattr(exc, attr, None)
+        if val is not None:
+            parts.append(str(val))
+    haystack = " ".join(parts).lower()
+    return "23505" in haystack or "duplicate key" in haystack or "unique" in haystack
+
+
+def _create_signed_upload_url(
+    supabase: Client, storage_path: str, *, upsert: bool = False
+) -> str:
+    bucket = supabase.storage.from_(settings.SUPABASE_STORAGE_BUCKET)
+    try:
+        if upsert:
+            try:
+                upload_response = bucket.create_signed_upload_url(
+                    storage_path, {"upsert": "true"}
+                )
+            except TypeError:
+                upload_response = bucket.create_signed_upload_url(storage_path)
+        else:
+            upload_response = bucket.create_signed_upload_url(storage_path)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to generate signed upload URL",
+        ) from exc
+
+    signed_url = None
+    if isinstance(upload_response, dict):
+        signed_url = upload_response.get("signedUrl") or upload_response.get("url")
+    elif hasattr(upload_response, "signedUrl") or hasattr(upload_response, "url"):
+        signed_url = getattr(upload_response, "signedUrl", None) or getattr(
+            upload_response, "url", None
+        )
+
+    if not signed_url or not isinstance(signed_url, str):
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to generate signed upload URL",
+        )
+    return signed_url
+
+
+def _extract_object_size(info: Any) -> int | None:
+    if not isinstance(info, dict):
+        return None
+    metadata = info.get("metadata")
+    candidates = [
+        info.get("size"),
+        metadata.get("size") if isinstance(metadata, dict) else None,
+        metadata.get("contentLength") if isinstance(metadata, dict) else None,
+    ]
+    for candidate in candidates:
+        if isinstance(candidate, (int, float)) and not isinstance(candidate, bool):
+            return int(candidate)
+        if isinstance(candidate, str) and candidate.isdigit():
+            return int(candidate)
+    return None
+
+
+def _get_storage_object_size(supabase: Client, storage_path: str) -> int | None:
+    """Verify an uploaded object exists in Storage and return its byte size."""
+    bucket = supabase.storage.from_(settings.SUPABASE_STORAGE_BUCKET)
+    cleaned = storage_path.lstrip("/")
+    if cleaned.startswith(f"{settings.SUPABASE_STORAGE_BUCKET}/"):
+        cleaned = cleaned[len(settings.SUPABASE_STORAGE_BUCKET) + 1 :]
+
+    info_fn = getattr(bucket, "info", None)
+    if callable(info_fn):
+        try:
+            info = info_fn(cleaned)
+            size = _extract_object_size(info)
+            if size is not None:
+                return size
+        except Exception:
+            pass
+
+    list_fn = getattr(bucket, "list", None)
+    if callable(list_fn):
+        folder, _, filename = cleaned.rpartition("/")
+        try:
+            entries = list_fn(folder, {"search": filename})
+        except TypeError:
+            try:
+                entries = list_fn(folder)
+            except Exception:
+                return None
+        except Exception:
+            return None
+        if isinstance(entries, list):
+            for entry in entries:
+                if isinstance(entry, dict) and entry.get("name") == filename:
+                    size = _extract_object_size(entry)
+                    if size is not None:
+                        return size
+    return None
+
+
+def _find_existing_drawing_by_storage_path(
+    supabase: Client, owner_id: str, storage_path: str
+) -> dict[str, Any] | None:
+    response = (
+        supabase.table("drawings")
+        .select("*")
+        .eq("owner_id", owner_id)
+        .eq("storage_path", storage_path)
+        .execute()
+    )
+    rows = response.data
+    if isinstance(rows, list) and rows and isinstance(rows[0], dict):
+        return rows[0]
+    if isinstance(rows, dict):
+        return rows
+    return None
+
+
 @router.post("", response_model=CreateDrawingResponse)
 async def create_drawing(
     payload: CreateDrawingRequest,
     current_user: CurrentUser = Depends(get_current_user),
+    supabase: Annotated[Client | None, Depends(get_supabase_client)] = None,
 ):
-    supabase = get_supabase_client(settings)
+    if supabase is None:
+        supabase = get_supabase_client(settings)
 
-    storage_path = f"{current_user.id}/{uuid4()}/{payload.original_file_name}"
+    attempt_id = payload.client_upload_id or uuid4()
+    storage_path = f"{current_user.id}/{attempt_id}/{payload.original_file_name}"
 
-    # BIM-297: пишемо лише storage_path. Легасі-колонку drawings.file_path (копію
-    # storage_path) більше не заповнюємо — її робить необов'язковою міграція 021 і
-    # видалить міграція 022 після викатки цього коду на всі інстанси.
-    insert_payload = {
-        "owner_id": current_user.id,
-        "original_file_name": payload.original_file_name,
-        "storage_path": storage_path,
-        "units": payload.units,
-        "status": "uploaded",
-    }
+    drawing_data: dict[str, Any] | None = None
+    reused_existing = False
 
-    inserted = supabase.table("drawings").insert(insert_payload).execute()
-
-    if not inserted.data:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to create drawing record",
+    if payload.client_upload_id is not None:
+        drawing_data = _find_existing_drawing_by_storage_path(
+            supabase, current_user.id, storage_path
         )
+        reused_existing = drawing_data is not None
 
-    drawing_data = inserted.data[0]
+    if drawing_data is None:
+        # BIM-297: пишемо лише storage_path. Легасі-колонку drawings.file_path (копію
+        # storage_path) більше не заповнюємо — її робить необов'язковою міграція 021 і
+        # видалить міграція 022 після викатки цього коду на всі інстанси.
+        # BIM-300: запис створюється зі статусом 'pending' і переходить у 'uploaded'
+        # лише після підтвердження наявності байтів у сховищі (complete-upload).
+        insert_payload = {
+            "owner_id": current_user.id,
+            "original_file_name": payload.original_file_name,
+            "storage_path": storage_path,
+            "units": payload.units,
+            "status": "pending",
+        }
+        try:
+            inserted = supabase.table("drawings").insert(insert_payload).execute()
+        except Exception as exc:
+            if payload.client_upload_id is not None and _is_unique_violation(exc):
+                drawing_data = _find_existing_drawing_by_storage_path(
+                    supabase, current_user.id, storage_path
+                )
+                reused_existing = drawing_data is not None
+                if drawing_data is None:
+                    raise
+            else:
+                raise
+        else:
+            if not inserted.data:
+                raise HTTPException(
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    detail="Failed to create drawing record",
+                )
+            drawing_data = inserted.data[0]
+
     if not isinstance(drawing_data, dict):
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -257,33 +450,143 @@ async def create_drawing(
             detail="Failed to parse created drawing record",
         ) from exc
 
-    try:
-        upload_response = supabase.storage.from_(
-            settings.SUPABASE_STORAGE_BUCKET
-        ).create_signed_upload_url(storage_path)
-        signed_url = None
-        if isinstance(upload_response, dict):
-            signed_url = upload_response.get("signedUrl") or upload_response.get("url")
-    except Exception as exc:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to generate signed upload URL",
-        ) from exc
-
-    if not signed_url or not isinstance(signed_url, str):
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to generate signed upload URL",
-        )
+    signed_url = _create_signed_upload_url(
+        supabase,
+        drawing.storage_path,
+        upsert=reused_existing,
+    )
 
     return {
         "drawing": drawing,
         "upload": {
             "url": signed_url,
-            "path": storage_path,
-            "expires_in_seconds": 3600,
+            "path": drawing.storage_path,
+            "expires_in_seconds": SIGNED_UPLOAD_URL_TTL_SECONDS,
         },
     }
+
+
+@router.post("/{drawing_id}/upload-url", response_model=CreateDrawingResponse)
+async def refresh_drawing_upload_url(
+    drawing_id: str,
+    current_user: CurrentUser = Depends(get_current_user),
+    supabase: Annotated[Client | None, Depends(get_supabase_client)] = None,
+):
+    """Issue a fresh signed upload URL for the SAME pending drawing and storage_path."""
+    if supabase is None:
+        supabase = get_supabase_client(settings)
+
+    drawing_response = (
+        supabase.table("drawings").select("*").eq("id", drawing_id).single().execute()
+    )
+    drawing_data = drawing_response.data
+    if not isinstance(drawing_data, dict):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Drawing not found",
+        )
+    if drawing_data.get("owner_id") != current_user.id and current_user.role != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Forbidden",
+        )
+    if str(drawing_data.get("status") or "") != "pending":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Drawing upload is already completed",
+        )
+
+    drawing = DrawingRecord.model_validate(drawing_data)
+    signed_url = _create_signed_upload_url(supabase, drawing.storage_path, upsert=True)
+    return {
+        "drawing": drawing,
+        "upload": {
+            "url": signed_url,
+            "path": drawing.storage_path,
+            "expires_in_seconds": SIGNED_UPLOAD_URL_TTL_SECONDS,
+        },
+    }
+
+
+@router.post(
+    "/{drawing_id}/complete-upload", response_model=CompleteDrawingUploadResponse
+)
+async def complete_drawing_upload(
+    drawing_id: str,
+    payload: CompleteDrawingUploadRequest | None = None,
+    current_user: CurrentUser = Depends(get_current_user),
+    supabase: Annotated[Client | None, Depends(get_supabase_client)] = None,
+):
+    """Verify bytes exist in Storage for a pending drawing and mark it uploaded."""
+    if supabase is None:
+        supabase = get_supabase_client(settings)
+
+    drawing_response = (
+        supabase.table("drawings").select("*").eq("id", drawing_id).single().execute()
+    )
+    drawing_data = drawing_response.data
+    if not isinstance(drawing_data, dict):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Drawing not found",
+        )
+    if drawing_data.get("owner_id") != current_user.id and current_user.role != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Forbidden",
+        )
+
+    current_status = str(drawing_data.get("status") or "")
+    if current_status in {"uploaded", "processing", "processed"}:
+        return {"drawing": DrawingRecord.model_validate(drawing_data)}
+    if current_status != "pending":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Drawing cannot complete upload in its current state",
+        )
+
+    storage_path = str(drawing_data.get("storage_path") or "")
+    if not storage_path:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Drawing is missing storage_path",
+        )
+
+    actual_size = _get_storage_object_size(supabase, storage_path)
+    if actual_size is None or actual_size <= 0:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Uploaded file not found in storage",
+        )
+    if actual_size > MAX_UPLOAD_FILE_SIZE_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail="Uploaded file exceeds the 50 MiB size limit",
+        )
+    if (
+        payload is not None
+        and payload.expected_size_bytes is not None
+        and actual_size != payload.expected_size_bytes
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Uploaded file size mismatch",
+        )
+
+    updated = (
+        supabase.table("drawings")
+        .update({"status": "uploaded"})
+        .eq("id", drawing_id)
+        .execute()
+    )
+    updated_row = (
+        updated.data[0]
+        if isinstance(updated.data, list)
+        and updated.data
+        and isinstance(updated.data[0], dict)
+        else {**drawing_data, "status": "uploaded"}
+    )
+    return {"drawing": DrawingRecord.model_validate(updated_row)}
 
 
 @router.get("", response_model=list[DrawingListItem])
@@ -471,6 +774,12 @@ async def process_drawing(
             detail="Forbidden",
         )
 
+    if str(drawing_data.get("status") or "") == "pending":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Drawing file upload is not completed",
+        )
+
     input_tmp_path: Path | None = None
     try:
         storage_path = drawing_data.get("storage_path")
@@ -531,6 +840,7 @@ async def process_drawing(
                 if exit_detection["status"] == EXIT_DETECTION_OK
                 else {"exit_detection": exit_detection}
             ),
+            clear_error_message=bool(drawing_data.get("error_message")),
         )
 
         return {
@@ -545,18 +855,25 @@ async def process_drawing(
             isinstance(exc, HTTPException)
             and exc.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
         ):
-            try:
-                supabase.table("drawings").update({"status": "error"}).eq(
-                    "id", drawing_id
-                ).execute()
-            except Exception:
-                pass
+            _persist_processing_error(
+                supabase, drawing_id, _public_processing_error_code(exc)
+            )
 
         if isinstance(exc, (HTTPException, BIMException)):
             raise
+        if isinstance(exc, MemoryError):
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="MemoryError",
+            ) from exc
+        if isinstance(exc, TimeoutError):
+            raise HTTPException(
+                status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+                detail="TimeoutError",
+            ) from exc
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Drawing processing failed: {exc}",
+            detail="Drawing processing failed",
         ) from exc
     finally:
         cleanup_file(input_tmp_path)
@@ -586,6 +903,18 @@ async def place_drawing_devices(
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Forbidden",
+        )
+
+    drawing_status = str(drawing_data.get("status") or "")
+    if drawing_status in {"error", "failed"}:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Drawing processing failed; reprocess before placement",
+        )
+    if drawing_status == "pending":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Drawing file upload is not completed",
         )
 
     try:
