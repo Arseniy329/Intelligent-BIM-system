@@ -225,17 +225,61 @@ it("handles already-accepted replay (upload: null) without re-uploading bytes", 
   expect(completeUpload).toHaveBeenCalledWith("example", 120, expect.any(AbortSignal));
 });
 
-it("supports New Web + Old API rollout (404 Not Found on /complete-upload after 2xx PUT) but rejects Drawing not found", async () => {
+it("supports New Web + real Old API (status='uploaded' + signed URL -> 2xx PUT -> 404 Not Found complete)", async () => {
+  // Real legacy API (8c6e1eb) returns status="uploaded" together with a non-empty signed URL.
+  // UploadForm MUST still execute PUT (never skip PUT based on status alone).
+  create.mockResolvedValueOnce({
+    drawing: { id: "legacy-id", status: "uploaded", storagePath: "u/a/plan.dxf" },
+    upload: { url: "/signed-legacy", path: "u/a/plan.dxf", expiresInSeconds: 3600 },
+  });
   upload.mockResolvedValueOnce(undefined);
   completeUpload.mockRejectedValueOnce(new ApiHttpError(404, "Not Found"));
 
   const first = render(<UploadForm />);
   select(120);
   fireEvent.click(submit());
-  await waitFor(() => expect(push).toHaveBeenCalledWith("/drawings/example"));
+  await waitFor(() => expect(push).toHaveBeenCalledWith("/drawings/legacy-id"));
+  expect(upload).toHaveBeenCalledTimes(1);
+  expect(upload).toHaveBeenCalledWith(expect.objectContaining({ url: "/signed-legacy" }));
   first.unmount();
 
+  // Negative 1: legacy API response + PUT 504 -> must NOT navigate
   push.mockClear();
+  upload.mockClear();
+  create.mockResolvedValueOnce({
+    drawing: { id: "legacy-id", status: "uploaded", storagePath: "u/a/plan.dxf" },
+    upload: { url: "/signed-legacy", path: "u/a/plan.dxf", expiresInSeconds: 3600 },
+  });
+  upload.mockRejectedValueOnce(new StorageUploadError("timeout", 504));
+  const second = render(<UploadForm />);
+  select(120);
+  fireEvent.click(submit());
+  expect(await screen.findByText(/Час очікування/)).toBeVisible();
+  expect(push).not.toHaveBeenCalled();
+  second.unmount();
+
+  // Negative 2: legacy API response + PUT 403 -> must NOT navigate
+  push.mockClear();
+  upload.mockClear();
+  create.mockResolvedValueOnce({
+    drawing: { id: "legacy-id", status: "uploaded", storagePath: "u/a/plan.dxf" },
+    upload: { url: "/signed-legacy", path: "u/a/plan.dxf", expiresInSeconds: 3600 },
+  });
+  upload.mockRejectedValueOnce(new StorageUploadError("forbidden", 403));
+  const third = render(<UploadForm />);
+  select(120);
+  fireEvent.click(submit());
+  expect(await screen.findByText(/Доступ до сховища втрачено/)).toBeVisible();
+  expect(push).not.toHaveBeenCalled();
+  third.unmount();
+
+  // Negative 3: legacy API response + 2xx PUT + 404 "Drawing not found" -> must NOT navigate
+  push.mockClear();
+  upload.mockClear();
+  create.mockResolvedValueOnce({
+    drawing: { id: "legacy-id", status: "uploaded", storagePath: "u/a/plan.dxf" },
+    upload: { url: "/signed-legacy", path: "u/a/plan.dxf", expiresInSeconds: 3600 },
+  });
   upload.mockResolvedValueOnce(undefined);
   completeUpload.mockRejectedValueOnce(new ApiHttpError(404, "Drawing not found"));
 

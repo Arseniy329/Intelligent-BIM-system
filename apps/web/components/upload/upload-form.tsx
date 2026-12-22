@@ -347,7 +347,9 @@ export function UploadForm() {
             targetDrawingId = refreshed.drawing.id;
             targetUploadUrl = refreshed.upload?.url ?? "";
             targetPath = refreshed.upload?.path ?? refreshed.drawing.storagePath;
-            alreadyUploaded = refreshed.drawing.status !== "pending";
+            // Only treat as already accepted when the server explicitly returns no upload URL
+            // (new contract: upload: null). Never treat status alone as proof of uploaded bytes.
+            alreadyUploaded = !refreshed.upload || !refreshed.upload.url;
 
             activeCache = {
               clientUploadId,
@@ -397,7 +399,9 @@ export function UploadForm() {
           targetDrawingId = response.drawing.id;
           targetUploadUrl = response.upload?.url ?? "";
           targetPath = response.upload?.path ?? response.drawing.storagePath;
-          alreadyUploaded = response.drawing.status !== "pending" || !response.upload;
+          // Legacy API returns status="uploaded" WITH a signed upload URL that still requires PUT.
+          // New API returns upload: null ONLY when bytes are already accepted on the server.
+          alreadyUploaded = !response.upload || !response.upload.url;
 
           if (!targetDrawingId || (!alreadyUploaded && !targetUploadUrl)) {
             throw new Error("Сервер повернув некоректні дані для завантаження файлу.");

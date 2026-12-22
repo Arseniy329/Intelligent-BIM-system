@@ -366,6 +366,163 @@ class TestUploadLifecycleImmutabilityAndRollout(unittest.TestCase):
         proc = self.client.post(f"/api/v1/drawings/{drawing_id}/process")
         self.assertEqual(proc.status_code, 409)
 
+    def test_reconcile_and_complete_fail_closed_when_db_update_rejected(self) -> None:
+        """Storage has bytes, but DB UPDATE fails -> 503, never fake uploaded."""
+        drawing_id = str(uuid4())
+        storage_path = f"{self.user_id}/{drawing_id}/plan.dxf"
+        dxf_bytes = (FIXTURES_DIR / "01_simple_rooms_mm.dxf").read_bytes()
+        self.drawings.rows.append(
+            {
+                "id": drawing_id,
+                "owner_id": self.user_id,
+                "original_file_name": "plan.dxf",
+                "storage_path": storage_path,
+                "units": "mm",
+                "status": "pending",
+                "created_at": "2026-12-22T09:00:00Z",
+            }
+        )
+        self.bucket.put_bytes(storage_path, dxf_bytes)
+
+        orig_execute = self.drawings.execute
+
+        def failing_update_execute():
+            if self.drawings._operation == "update":
+                self.drawings._reset()
+                raise RuntimeError("simulated DB write outage")
+            return orig_execute()
+
+        self.drawings.execute = failing_update_execute  # type: ignore[method-assign]
+
+        # Reconcile on GET fails with 503 (never returns fake uploaded)
+        get_fail = self.client.get(f"/api/v1/drawings/{drawing_id}")
+        self.assertEqual(get_fail.status_code, 503)
+        self.assertEqual(self.drawings.rows[0]["status"], "pending")
+
+        # complete-upload fails with 503 (never returns fake uploaded)
+        complete_fail = self.client.post(
+            f"/api/v1/drawings/{drawing_id}/complete-upload",
+            json={"expected_size_bytes": len(dxf_bytes)},
+        )
+        self.assertEqual(complete_fail.status_code, 503)
+        self.assertEqual(self.drawings.rows[0]["status"], "pending")
+
+        # Restore execute, simulate 0-row no-op UPDATE while row remains pending
+        def zero_row_update_execute():
+            if self.drawings._operation == "update":
+                self.drawings._reset()
+                from unittest.mock import MagicMock
+
+                return MagicMock(data=[])
+            return orig_execute()
+
+        self.drawings.execute = zero_row_update_execute  # type: ignore[method-assign]
+        get_noop = self.client.get(f"/api/v1/drawings/{drawing_id}")
+        self.assertEqual(get_noop.status_code, 503)
+        self.assertEqual(self.drawings.rows[0]["status"], "pending")
+
+        complete_noop = self.client.post(
+            f"/api/v1/drawings/{drawing_id}/complete-upload",
+            json={"expected_size_bytes": len(dxf_bytes)},
+        )
+        self.assertEqual(complete_noop.status_code, 503)
+        self.assertEqual(self.drawings.rows[0]["status"], "pending")
+
+        # Also test legacy demote fails closed on DB error
+        self.drawings.rows[0]["status"] = "uploaded"
+        self.bucket.objects.clear()
+        self.bucket.sizes.clear()
+        self.drawings.execute = failing_update_execute  # type: ignore[method-assign]
+        demote_fail = self.client.get(f"/api/v1/drawings/{drawing_id}")
+        self.assertEqual(demote_fail.status_code, 503)
+
+    def test_reconcile_cas_never_downgrades_concurrent_processing_or_processed(
+        self,
+    ) -> None:
+        """Concurrent transition between SELECT and CAS UPDATE is preserved."""
+        for concurrent_status in ("processing", "processed"):
+            drawing_id = str(uuid4())
+            storage_path = f"{self.user_id}/{drawing_id}/plan.dxf"
+            dxf_bytes = (FIXTURES_DIR / "01_simple_rooms_mm.dxf").read_bytes()
+            row = {
+                "id": drawing_id,
+                "owner_id": self.user_id,
+                "original_file_name": "plan.dxf",
+                "storage_path": storage_path,
+                "units": "mm",
+                "status": "pending",
+                "created_at": "2026-12-22T09:00:00Z",
+            }
+            self.drawings.rows.append(row)
+            self.bucket.put_bytes(storage_path, dxf_bytes)
+
+            orig_execute = self.drawings.execute
+            raced = {"done": False}
+
+            def racing_execute(
+                _orig=orig_execute,
+                _row=row,
+                _target=concurrent_status,
+                _raced=raced,
+            ):
+                # Right before CAS UPDATE executes, simulate another request
+                # advancing the row to processing/processed.
+                if self.drawings._operation == "update" and not _raced["done"]:
+                    _raced["done"] = True
+                    _row["status"] = _target
+                return _orig()
+
+            self.drawings.execute = racing_execute  # type: ignore[method-assign]
+            try:
+                resp = self.client.get(f"/api/v1/drawings/{drawing_id}")
+                self.assertEqual(resp.status_code, 200, resp.text)
+                # DB status was NOT downgraded back to 'uploaded'
+                self.assertEqual(row["status"], concurrent_status)
+                self.assertEqual(resp.json()["drawing"]["status"], concurrent_status)
+            finally:
+                self.drawings.execute = orig_execute  # type: ignore[method-assign]
+
+    def test_staging_smoke_guard_fails_closed_for_missing_or_prod_env(self) -> None:
+        from tests.test_smoke_bim300_upload_staging import (
+            _validate_isolated_staging_env,
+        )
+
+        # Missing opt-in
+        with patch.dict(os.environ, {}, clear=True):
+            with self.assertRaises(RuntimeError):
+                _validate_isolated_staging_env()
+
+        # Production project ref explicitly blocked
+        with patch.dict(
+            os.environ,
+            {
+                "BIM_STAGING_ENV": "staging",
+                "SUPABASE_URL": "https://prodref.supabase.co",
+                "SUPABASE_SERVICE_ROLE_KEY": "k",
+                "SMOKE_OWNER_ID": str(uuid4()),
+                "SMOKE_ALLOWED_PROJECT_REF": "prodref",
+                "BIM_PROD_PROJECT_REF": "prodref",
+            },
+            clear=True,
+        ):
+            with self.assertRaises(RuntimeError):
+                _validate_isolated_staging_env()
+
+        # Unlisted project ref blocked
+        with patch.dict(
+            os.environ,
+            {
+                "BIM_STAGING_ENV": "staging",
+                "SUPABASE_URL": "https://other.supabase.co",
+                "SUPABASE_SERVICE_ROLE_KEY": "k",
+                "SMOKE_OWNER_ID": str(uuid4()),
+                "SMOKE_ALLOWED_PROJECT_REF": "stagingref",
+            },
+            clear=True,
+        ):
+            with self.assertRaises(RuntimeError):
+                _validate_isolated_staging_env()
+
 
 class TestDR02AndProcessErrorContract(unittest.TestCase):
     def setUp(self) -> None:

@@ -394,13 +394,72 @@ def _probe_storage_object(supabase: Client, storage_path: str) -> _StorageObject
     return _StorageObjectProbe("unknown", None)
 
 
+def _cas_transition_drawing_status(
+    supabase: Client,
+    drawing_id: str,
+    expected_status: str,
+    target_status: str,
+) -> dict[str, Any]:
+    """Atomically transition drawing status using a single CAS UPDATE.
+
+    Never issues an unconditional fallback UPDATE and never fabricates a row
+    when the DB update fails or returns 0 rows. On 0 rows, re-selects the
+    actual DB row so concurrent transitions (e.g. to processing/processed)
+    are preserved. On DB error, raises 503 Service Unavailable.
+    """
+    try:
+        updated = (
+            supabase.table("drawings")
+            .update({"status": target_status})
+            .eq("id", drawing_id)
+            .eq("status", expected_status)
+            .execute()
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Failed to persist drawing status update",
+        ) from exc
+
+    if (
+        isinstance(updated.data, list)
+        and len(updated.data) == 1
+        and isinstance(updated.data[0], dict)
+    ):
+        return updated.data[0]
+
+    # 0 rows affected: re-select actual persisted state from DB.
+    try:
+        fresh_resp = (
+            supabase.table("drawings")
+            .select("*")
+            .eq("id", drawing_id)
+            .single()
+            .execute()
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Failed to verify drawing status",
+        ) from exc
+
+    fresh = fresh_resp.data
+    if not isinstance(fresh, dict):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Drawing not found",
+        )
+    return fresh
+
+
 def _reconcile_pending_upload(
     supabase: Client, drawing_data: dict[str, Any]
 ) -> dict[str, Any]:
     """Promote a pending drawing to uploaded once valid bytes are verified in Storage.
 
     Supports backward-compatible rollout (old web clients that PUT bytes directly
-    without calling /complete-upload) while never reporting uploaded before bytes exist.
+    without calling /complete-upload) while never reporting uploaded unless the
+    DB CAS transition is persisted (or a concurrent request already advanced it).
     """
     if str(drawing_data.get("status") or "") != "pending":
         return drawing_data
@@ -414,19 +473,15 @@ def _reconcile_pending_upload(
         and probe.size is not None
         and 0 < probe.size <= MAX_UPLOAD_FILE_SIZE_BYTES
     ):
-        drawing_id = str(drawing_data["id"])
-        try:
-            supabase.table("drawings").update({"status": "uploaded"}).eq(
-                "id", drawing_id
-            ).eq("status", "pending").execute()
-        except Exception:
-            try:
-                supabase.table("drawings").update({"status": "uploaded"}).eq(
-                    "id", drawing_id
-                ).execute()
-            except Exception:
-                pass
-        return {**drawing_data, "status": "uploaded"}
+        persisted = _cas_transition_drawing_status(
+            supabase, str(drawing_data["id"]), "pending", "uploaded"
+        )
+        if str(persisted.get("status") or "") == "pending":
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Failed to persist drawing status update",
+            )
+        return persisted
     return drawing_data
 
 
@@ -442,14 +497,15 @@ def _verify_legacy_uploaded_object(
 
     probe = _probe_storage_object(supabase, storage_path)
     if probe.state == "missing":
-        drawing_id = str(drawing_data["id"])
-        try:
-            supabase.table("drawings").update({"status": "pending"}).eq(
-                "id", drawing_id
-            ).eq("status", "uploaded").execute()
-        except Exception:
-            pass
-        return {**drawing_data, "status": "pending"}
+        persisted = _cas_transition_drawing_status(
+            supabase, str(drawing_data["id"]), "uploaded", "pending"
+        )
+        if str(persisted.get("status") or "") == "uploaded":
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Failed to persist drawing status update",
+            )
+        return persisted
     return drawing_data
 
 
@@ -701,21 +757,16 @@ async def complete_drawing_upload(
             detail="Uploaded file size mismatch",
         )
 
-    updated = (
-        supabase.table("drawings")
-        .update({"status": "uploaded"})
-        .eq("id", drawing_id)
-        .eq("status", "pending")
-        .execute()
+    persisted = _cas_transition_drawing_status(
+        supabase, drawing_id, "pending", "uploaded"
     )
-    updated_row = (
-        updated.data[0]
-        if isinstance(updated.data, list)
-        and updated.data
-        and isinstance(updated.data[0], dict)
-        else {**drawing_data, "status": "uploaded"}
-    )
-    return {"drawing": DrawingRecord.model_validate(updated_row)}
+    persisted_status = str(persisted.get("status") or "")
+    if persisted_status not in {"uploaded", "processing", "processed"}:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Failed to persist drawing upload completion",
+        )
+    return {"drawing": DrawingRecord.model_validate(persisted)}
 
 
 @router.get("", response_model=list[DrawingListItem])
