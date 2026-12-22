@@ -722,6 +722,7 @@ class TestDrawingsProcessEndpoint(unittest.TestCase):
                     "placement_status": "complete",
                     "device_count": len(inserted_devices),
                     "skipped": [],
+                    "rooms": data["rooms"],
                     "manual_call_points": call_points,
                     "sounders": data["sounders"],
                 },

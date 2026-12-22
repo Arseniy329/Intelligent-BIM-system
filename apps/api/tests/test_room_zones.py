@@ -476,6 +476,7 @@ class TestPlaceUsesRoomAndZoneHeight(RoomZonesTestCase):
                 "placement_status": posted["placement_status"],
                 "device_count": posted["device_count"],
                 "skipped": posted["skipped"],
+                "rooms": posted["rooms"],
                 # BIM-75: стан ручних сповіщувачів і шляхів теж у звіті.
                 "manual_call_points": posted["manual_call_points"],
                 # BIM-76: стан оповіщувачів — завжди окрема секція.
