@@ -85,6 +85,21 @@ def _now() -> str:
     return datetime.now(UTC).isoformat()
 
 
+def _ensure_drawing_rooms_editable(drawing: dict[str, Any], action: str) -> None:
+    """DR-02 invariant: block room mutations on failed or pending drawings."""
+    drawing_status = str(drawing.get("status") or "")
+    if drawing_status in {"error", "failed"}:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Drawing processing failed; reprocess before {action}",
+        )
+    if drawing_status == "pending":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Drawing file upload is not completed",
+        )
+
+
 @router.get("/room-types", response_model=list[RoomType])
 async def list_room_types(
     current_user: CurrentUser = Depends(get_current_user),
@@ -116,6 +131,7 @@ async def update_room(
         polygon = _validated_polygon(payload.polygon)
 
     _, drawing = _get_room_for_user(supabase, room_id, current_user)
+    _ensure_drawing_rooms_editable(drawing, "editing rooms")
 
     values: dict[str, Any] = {"updated_at": _now()}
     if "type" in changed:
@@ -162,6 +178,7 @@ async def create_room(
     points, shape = _validated_polygon(payload.polygon)
 
     drawing = get_drawing_for_user(supabase, drawing_id, current_user)
+    _ensure_drawing_rooms_editable(drawing, "editing rooms")
 
     now = _now()
     values: dict[str, Any] = {
@@ -190,6 +207,7 @@ async def delete_room(
     current_user: CurrentUser = Depends(get_current_user),
 ) -> Response:
     _, drawing = _get_room_for_user(supabase, room_id, current_user)
+    _ensure_drawing_rooms_editable(drawing, "editing rooms")
 
     # devices.room_id has no foreign key, so detach the devices explicitly.
     supabase.table("devices").update({"room_id": None}).eq(
@@ -208,6 +226,7 @@ async def confirm_rooms(
 ) -> list[Room]:
     """Confirm the outlines of all rooms of the drawing."""
     drawing = get_drawing_for_user(supabase, drawing_id, current_user)
+    _ensure_drawing_rooms_editable(drawing, "confirming rooms")
 
     rows = all_rows(
         supabase.table("rooms")

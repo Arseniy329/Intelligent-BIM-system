@@ -6,6 +6,7 @@ import {
   AlertCircle,
   CheckCircle2,
   FileText,
+  BookOpen,
   Loader2,
   Upload,
   X,
@@ -14,6 +15,8 @@ import type { RequestedDrawingUnits } from "@bim/contracts";
 import { useErrorToast } from "@/components/ui/error-toast-provider";
 import {
   createDrawing,
+  refreshDrawingUploadUrl,
+  completeDrawingUpload,
   ApiAuthenticationError,
   ApiConfigurationError,
   ApiHttpError,
@@ -22,17 +25,90 @@ import { uploadFileToSignedUrl, StorageUploadError } from "@/lib/storage-upload"
 
 const MAX_FILE_SIZE_BYTES = 50 * 1024 * 1024; // 50 MiB (52,428,800 bytes)
 
+const sizeError = "Файл завеликий: максимум 50 МБ. Спробуйте виконати PURGE в AutoCAD, видалити штриховки або зберегти кожен поверх окремим файлом.";
+const uploadTimeout = "Час очікування завантаження вичерпано. Перевірте з’єднання та спробуйте ще раз.";
+
 type UploadStep = "idle" | "creating" | "uploading" | "success" | "error";
 
 type CachedDrawingUpload = {
+  clientUploadId: string;
   drawingId: string;
   uploadUrl: string;
   path: string;
   fileName: string;
   fileSize: number;
+  lastModified: number;
   units: RequestedDrawingUnits;
   expiresAt: number;
+  needsUrlRefresh?: boolean;
+  putUncertain?: boolean;
 };
+
+type PersistedUploadAttempt = {
+  clientUploadId: string;
+  drawingId?: string;
+  path?: string;
+};
+
+function isLegacyMissingEndpoint(err: unknown): boolean {
+  return (
+    err instanceof ApiHttpError &&
+    (err.statusCode === 405 ||
+      (err.statusCode === 404 && (!err.detail || err.detail === "Not Found")))
+  );
+}
+
+const UPLOAD_ATTEMPT_STORAGE_PREFIX = "bim:upload-attempt:";
+
+function attemptStorageKey(file: File, units: RequestedDrawingUnits): string {
+  return `${UPLOAD_ATTEMPT_STORAGE_PREFIX}${file.name}:${file.size}:${file.lastModified}:${units}`;
+}
+
+function generateUploadId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === "x" ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+}
+
+function readPersistedAttempt(file: File, units: RequestedDrawingUnits): PersistedUploadAttempt | null {
+  try {
+    const raw = window.sessionStorage.getItem(attemptStorageKey(file, units));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PersistedUploadAttempt>;
+    if (typeof parsed.clientUploadId === "string" && parsed.clientUploadId) {
+      return {
+        clientUploadId: parsed.clientUploadId,
+        drawingId: typeof parsed.drawingId === "string" && parsed.drawingId ? parsed.drawingId : undefined,
+        path: typeof parsed.path === "string" && parsed.path ? parsed.path : undefined,
+      };
+    }
+  } catch {
+    // Ignore storage errors (private mode / SSR)
+  }
+  return null;
+}
+
+function writePersistedAttempt(file: File, units: RequestedDrawingUnits, attempt: PersistedUploadAttempt): void {
+  try {
+    // Never persist signed URLs or tokens — only the logical attempt & drawing ID.
+    window.sessionStorage.setItem(attemptStorageKey(file, units), JSON.stringify(attempt));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function clearPersistedAttempt(file: File, units: RequestedDrawingUnits): void {
+  try {
+    window.sessionStorage.removeItem(attemptStorageKey(file, units));
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 function formatBytes(bytes: number): string {
   if (bytes <= 0) return "0 Б";
@@ -49,7 +125,7 @@ function validateDxfFile(file: File): string | null {
     return "Вибраний файл порожній (0 байтів). Будь ласка, виберіть коректний DXF-файл.";
   }
   if (file.size > MAX_FILE_SIZE_BYTES) {
-    return `Розмір файлу (${formatBytes(file.size)}) перевищує максимально допустимі 50 МіБ.`;
+    return sizeError;
   }
   return null;
 }
@@ -86,6 +162,9 @@ export function UploadForm() {
   const handleSelectFile = useCallback((selectedFile: File) => {
     const validationError = validateDxfFile(selectedFile);
     if (validationError) {
+      setFile(null);
+      setCachedUpload(null);
+      setStep("idle");
       setErrorMessage(validationError);
       showErrorToast(validationError);
       return;
@@ -173,7 +252,7 @@ export function UploadForm() {
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
 
-    if (isBusy) return;
+    if (isBusy || abortControllerRef.current) return;
 
     if (!file) {
       const msg = "Будь ласка, виберіть DXF-файл для завантаження.";
@@ -194,74 +273,200 @@ export function UploadForm() {
     const abortController = new AbortController();
     abortControllerRef.current = abortController;
 
+    let activeCache: CachedDrawingUpload | null =
+      cachedUpload &&
+      cachedUpload.fileName === file.name &&
+      cachedUpload.fileSize === file.size &&
+      cachedUpload.lastModified === file.lastModified &&
+      cachedUpload.units === units
+        ? cachedUpload
+        : null;
+
+    const finishSuccess = (drawingId: string) => {
+      setProgress(100);
+      setStep("success");
+      setCachedUpload(null);
+      clearPersistedAttempt(file, units);
+      router.push(`/drawings/${drawingId}`);
+    };
+
     try {
-      let targetDrawingId: string;
-      let targetUploadUrl: string;
+      const persisted = readPersistedAttempt(file, units);
+      const clientUploadId = activeCache?.clientUploadId ?? persisted?.clientUploadId ?? generateUploadId();
+      writePersistedAttempt(file, units, {
+        clientUploadId,
+        drawingId: activeCache?.drawingId ?? persisted?.drawingId,
+        path: activeCache?.path ?? persisted?.path,
+      });
 
-      // Safe retry: check if an existing drawing record and signed URL can be reused
+      let targetDrawingId = activeCache?.drawingId ?? persisted?.drawingId ?? "";
+      let targetUploadUrl = activeCache?.uploadUrl ?? "";
+      let targetPath = activeCache?.path ?? persisted?.path ?? "";
+      let alreadyUploaded = false;
+
+      // If a previous PUT failed uncertainly (network/timeout), check if bytes
+      // already landed in Storage before re-uploading or issuing a new URL.
+      if (targetDrawingId && activeCache?.putUncertain) {
+        try {
+          await completeDrawingUpload(targetDrawingId, file.size, abortController.signal);
+          finishSuccess(targetDrawingId);
+          return;
+        } catch (verifyErr: unknown) {
+          if (verifyErr instanceof DOMException && verifyErr.name === "AbortError") {
+            throw verifyErr;
+          }
+          if (
+            !(verifyErr instanceof ApiHttpError && verifyErr.statusCode === 409) &&
+            !isLegacyMissingEndpoint(verifyErr)
+          ) {
+            throw verifyErr;
+          }
+        }
+      }
+
+      // Step 1: Ensure drawing record & valid signed upload URL for this logical attempt
       const now = Date.now();
-      const canReuseUpload =
-        cachedUpload &&
-        cachedUpload.fileName === file.name &&
-        cachedUpload.fileSize === file.size &&
-        cachedUpload.units === units &&
-        cachedUpload.expiresAt > now + 60_000; // at least 1 minute remaining
+      const hasValidSignedUrl =
+        Boolean(targetDrawingId) &&
+        Boolean(targetUploadUrl) &&
+        !activeCache?.needsUrlRefresh &&
+        (activeCache?.expiresAt ?? 0) > now + 60_000;
 
-      if (canReuseUpload) {
-        targetDrawingId = cachedUpload.drawingId;
-        targetUploadUrl = cachedUpload.uploadUrl;
-      } else {
-        // Step 1: Create drawing record via authenticated API boundary
-        // Sends ONLY the fields accepted by FastAPI: original_file_name and units.
+      if (!hasValidSignedUrl) {
         setStep("creating");
         setProgress(0);
         setLoadedBytes(0);
         setTotalBytes(file.size);
 
-        const response = await createDrawing(
-          {
-            fileName: file.name,
-            units,
-          },
-          abortController.signal,
-        );
+        let shouldCreateDrawing = !targetDrawingId;
 
-        targetDrawingId = response.drawing.id;
-        targetUploadUrl = response.upload.url;
+        if (targetDrawingId) {
+          // Renew write-once signed URL for the SAME pending drawing ID and storage path
+          try {
+            const refreshed = await refreshDrawingUploadUrl(targetDrawingId, abortController.signal);
+            targetDrawingId = refreshed.drawing.id;
+            targetUploadUrl = refreshed.upload?.url ?? "";
+            targetPath = refreshed.upload?.path ?? refreshed.drawing.storagePath;
+            // Only treat as already accepted when the server explicitly returns no upload URL
+            // (new contract: upload: null). Never treat status alone as proof of uploaded bytes.
+            alreadyUploaded = !refreshed.upload || !refreshed.upload.url;
 
-        if (!targetDrawingId || !targetUploadUrl) {
-          throw new Error("Сервер повернув некоректні дані для завантаження файлу.");
+            activeCache = {
+              clientUploadId,
+              drawingId: targetDrawingId,
+              uploadUrl: targetUploadUrl,
+              path: targetPath,
+              fileName: file.name,
+              fileSize: file.size,
+              lastModified: file.lastModified,
+              units,
+              expiresAt: refreshed.upload
+                ? Date.now() + refreshed.upload.expiresInSeconds * 1000
+                : 0,
+              needsUrlRefresh: false,
+              putUncertain: false,
+            };
+            setCachedUpload(activeCache);
+            writePersistedAttempt(file, units, { clientUploadId, drawingId: targetDrawingId, path: targetPath });
+          } catch (refreshErr: unknown) {
+            if (refreshErr instanceof ApiHttpError && refreshErr.statusCode === 409) {
+              // Drawing already has bytes or is completed on the server; verify and navigate.
+              await completeDrawingUpload(targetDrawingId, file.size, abortController.signal);
+              finishSuccess(targetDrawingId);
+              return;
+            }
+            if (isLegacyMissingEndpoint(refreshErr)) {
+              // Transitional rollout: New Web talking to Old API that lacks /upload-url.
+              shouldCreateDrawing = true;
+            } else {
+              throw refreshErr;
+            }
+          }
         }
 
-        setCachedUpload({
-          drawingId: targetDrawingId,
-          uploadUrl: targetUploadUrl,
-          path: response.upload.path,
-          fileName: file.name,
-          fileSize: file.size,
-          units,
-          expiresAt: Date.now() + response.upload.expiresInSeconds * 1000,
-        });
+        if (shouldCreateDrawing) {
+          // Idempotent create: sends client_upload_id so retrying after 504 returns the same row.
+          // If the drawing is already accepted, server returns upload: null (no write capability).
+          const response = await createDrawing(
+            {
+              fileName: file.name,
+              units,
+              clientUploadId,
+            },
+            abortController.signal,
+          );
+
+          targetDrawingId = response.drawing.id;
+          targetUploadUrl = response.upload?.url ?? "";
+          targetPath = response.upload?.path ?? response.drawing.storagePath;
+          // Legacy API returns status="uploaded" WITH a signed upload URL that still requires PUT.
+          // New API returns upload: null ONLY when bytes are already accepted on the server.
+          alreadyUploaded = !response.upload || !response.upload.url;
+
+          if (!targetDrawingId || (!alreadyUploaded && !targetUploadUrl)) {
+            throw new Error("Сервер повернув некоректні дані для завантаження файлу.");
+          }
+
+          activeCache = {
+            clientUploadId,
+            drawingId: targetDrawingId,
+            uploadUrl: targetUploadUrl,
+            path: targetPath,
+            fileName: file.name,
+            fileSize: file.size,
+            lastModified: file.lastModified,
+            units,
+            expiresAt: response.upload
+              ? Date.now() + response.upload.expiresInSeconds * 1000
+              : 0,
+            needsUrlRefresh: false,
+            putUncertain: false,
+          };
+          setCachedUpload(activeCache);
+          writePersistedAttempt(file, units, { clientUploadId, drawingId: targetDrawingId, path: targetPath });
+        }
       }
 
       // Step 2: Upload selected file bytes directly from browser to Supabase Storage
-      setStep("uploading");
+      let putConfirmedByStorage = false;
+      if (!alreadyUploaded) {
+        setStep("uploading");
+        try {
+          await uploadFileToSignedUrl({
+            url: targetUploadUrl,
+            file,
+            signal: abortController.signal,
+            onProgress: (pct, loaded, total) => {
+              setProgress(pct);
+              setLoadedBytes(loaded);
+              setTotalBytes(total);
+            },
+          });
+          putConfirmedByStorage = true;
+        } catch (uploadErr: unknown) {
+          if (uploadErr instanceof StorageUploadError && uploadErr.isDuplicate) {
+            // Immutable storage path already holds bytes (Supabase may return HTTP 400 with
+            // JSON statusCode "409" / error "Duplicate", or HTTP 409). Verify via complete-upload
+            // instead of overwriting the accepted original.
+            await completeDrawingUpload(targetDrawingId, file.size, abortController.signal);
+            finishSuccess(targetDrawingId);
+            return;
+          }
+          throw uploadErr;
+        }
+      }
 
-      await uploadFileToSignedUrl({
-        url: targetUploadUrl,
-        file,
-        signal: abortController.signal,
-        onProgress: (pct, loaded, total) => {
-          setProgress(pct);
-          setLoadedBytes(loaded);
-          setTotalBytes(total);
-        },
-      });
-
-      // Step 3: Success -> navigate to /drawings/[id]
-      setStep("success");
-      setCachedUpload(null);
-      router.push(`/drawings/${targetDrawingId}`);
+      // Step 3: Verify bytes in Storage and transition drawing pending -> uploaded
+      try {
+        await completeDrawingUpload(targetDrawingId, file.size, abortController.signal);
+      } catch (completeErr: unknown) {
+        // Transitional rollout: New Web talking to Old API (404 "Not Found" / 405 on
+        // /complete-upload) ONLY after Storage just returned 2xx for the PUT.
+        if (!(putConfirmedByStorage && isLegacyMissingEndpoint(completeErr))) {
+          throw completeErr;
+        }
+      }
+      finishSuccess(targetDrawingId);
     } catch (err: unknown) {
       if (err instanceof DOMException && err.name === "AbortError") {
         return;
@@ -274,20 +479,35 @@ export function UploadForm() {
         message = "Для завантаження креслення необхідно увійти в систему.";
       } else if (err instanceof ApiConfigurationError) {
         message = "Помилка конфігурації API. Будь ласка, зверніться до адміністратора.";
-      } else if (err instanceof ApiHttpError) {
-        if (err.statusCode === 401 || err.statusCode === 403) {
-          message = "Необхідно увійти в систему для завантаження креслення.";
-        } else if (err.statusCode === 422) {
-          message = `Помилка валідації параметрів креслення: ${err.detail || "перевірте коректність файлу"}.`;
-        } else {
-          message = err.detail
-            ? `Не вдалося створити запис креслення: ${err.detail}`
-            : "Не вдалося зареєструвати креслення на сервері. Будь ласка, спробуйте знову.";
+      } else if ((err instanceof ApiHttpError || err instanceof StorageUploadError) && err.statusCode === 413) {
+        message = sizeError;
+      } else if ((err instanceof ApiHttpError || err instanceof StorageUploadError) &&
+        (err.statusCode === 408 || err.statusCode === 504)) {
+        if (err instanceof StorageUploadError && activeCache) {
+          setCachedUpload({ ...activeCache, putUncertain: true });
         }
+        message = uploadTimeout;
+      } else if (err instanceof ApiHttpError) {
+        if (err.statusCode === 401) message = "Сеанс завершився. Увійдіть знову.";
+        else if (err.statusCode === 403) message = "Немає доступу до завантаження креслень. Зверніться до адміністратора.";
+        else if (err.statusCode === 409) message = "Файл не підтверджено у сховищі. Повторіть завантаження.";
+        else if (err.statusCode === 422) message = "Перевірте назву DXF-файлу та одиниці вимірювання.";
+        else message = "Не вдалося створити запис креслення. Спробуйте ще раз пізніше.";
       } else if (err instanceof StorageUploadError) {
-        message = err.message;
-      } else if (err instanceof Error && err.message) {
-        message = err.message;
+        if (err.isAuthExpired) {
+          // Keep drawingId & storage path so retry renews the signed URL for the SAME drawing.
+          if (activeCache) {
+            setCachedUpload({ ...activeCache, uploadUrl: "", expiresAt: 0, needsUrlRefresh: true });
+          }
+          message = "Доступ до сховища втрачено. Повторіть завантаження, щоб отримати нове посилання.";
+        } else {
+          if (!err.statusCode && activeCache) {
+            setCachedUpload({ ...activeCache, putUncertain: true });
+          }
+          message = err.statusCode
+            ? "Сховище не прийняло файл. Перевірте DXF і спробуйте ще раз."
+            : "Помилка мережі. Перевірте з’єднання та повторіть завантаження.";
+        }
       }
 
       setErrorMessage(message);
@@ -308,8 +528,13 @@ export function UploadForm() {
         aria-label="Вибір DXF-файлу"
         className="rounded-[var(--bim-radius-xl)] border border-[var(--bim-color-border-default)] bg-[var(--bim-color-surface-default)] p-[var(--bim-spacing-6)] sm:p-[var(--bim-spacing-8)] shadow-[var(--bim-shadow-sm)]"
       >
-        <h2 className="upload-card-heading">Нове креслення<span>DXF</span></h2>
-        <div data-dropzone
+        <div className="upload-card-heading">
+          <h2>Нове креслення</h2>
+          <a href="/dxf-guide" target="_blank" rel="noopener noreferrer">
+            <BookOpen size={16} aria-hidden="true" /> Як підготувати DXF
+          </a>
+        </div>
+        <div data-dropzone data-dragging={isDragging} data-selected={!!file}
           onDragEnter={handleDragEnter}
           onDragLeave={handleDragLeave}
           onDragOver={handleDragOver}
@@ -333,7 +558,7 @@ export function UploadForm() {
                   {file.name}
                 </p>
                 <p className="mt-1 text-sm text-[var(--bim-color-text-secondary)]">
-                  Розмір: {formatBytes(file.size)}
+                  {formatBytes(file.size)} з 50 МБ
                 </p>
               </div>
 
@@ -371,7 +596,7 @@ export function UploadForm() {
                     : "Перетягніть DXF-файл сюди"}
                 </p>
                 <p className="mt-1 text-sm text-[var(--bim-color-text-secondary)]">
-                  або скористайтеся кнопкою огляду
+                  або виберіть його на пристрої
                 </p>
               </div>
 
@@ -385,7 +610,7 @@ export function UploadForm() {
               </button>
 
               <p className="mt-[var(--bim-spacing-1)] text-xs text-[var(--bim-color-text-secondary)]">
-                Підтримується лише формат .dxf (максимальний розмір 50 МіБ)
+                Формат DXF · до 50 МБ
               </p>
             </div>
           )}
@@ -406,16 +631,81 @@ export function UploadForm() {
           />
         </div>
 
+        {/* Real progress display */}
+        {isBusy && (
+          <div
+            className="mt-[var(--bim-spacing-4)] rounded-[var(--bim-radius-lg)] border border-[var(--bim-color-border-default)] bg-[var(--bim-color-surface-subtle)] p-[var(--bim-spacing-4)]"
+            role="status"
+            aria-live="polite"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 text-sm font-medium text-[var(--bim-color-text-primary)]">
+              <span className="inline-flex items-center gap-2">
+                {step === "success" ? (
+                  <CheckCircle2
+                    className="size-4 text-[var(--bim-color-semantic-success)]"
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <Loader2
+                    className="size-4 animate-spin text-[var(--bim-color-brand-primary)]"
+                    aria-hidden="true"
+                  />
+                )}
+                {step === "creating" && "Готуємо завантаження…"}
+                {step === "uploading" && `Завантаження у сховище: ${progress}%`}
+                {step === "success" && "Файл завантажено. Відкриваємо креслення…"}
+              </span>
+              <span className="text-[var(--bim-color-text-secondary)]">
+                {step === "uploading" && totalBytes > 0
+                  ? `${formatBytes(loadedBytes)} / ${formatBytes(totalBytes)}`
+                  : null}
+              </span>
+            </div>
+
+            <div className="mt-[var(--bim-spacing-2)] h-2 w-full overflow-hidden rounded-full bg-[var(--bim-color-border-default)]">
+              <div
+                role="progressbar"
+                aria-label={step === "creating" ? "Підготовка завантаження" : "Завантаження DXF"}
+                aria-valuenow={step === "creating" ? undefined : progress}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                className={`h-full transition-all duration-150 ${
+                  step === "success"
+                    ? "bg-[var(--bim-color-semantic-success)]"
+                    : "bg-[var(--bim-color-brand-primary)]"
+                } ${step === "creating" ? "animate-pulse" : ""}`}
+                style={{
+                  width: step === "creating" ? "100%" : `${progress}%`,
+                }}
+              />
+            </div>
+          </div>
+        )}
+
+        {/* Error message alert */}
+        {errorMessage && (
+          <div
+            role="alert"
+            className="mt-[var(--bim-spacing-4)] flex items-start gap-[var(--bim-spacing-3)] rounded-[var(--bim-radius-lg)] border border-[var(--bim-color-semantic-error-border)] bg-[var(--bim-color-semantic-error-bg)] p-[var(--bim-spacing-4)] text-[var(--bim-color-semantic-error)]"
+          >
+            <AlertCircle className="size-5 shrink-0" aria-hidden="true" />
+            <div className="min-w-0 flex-1 text-sm break-words">
+              <p className="font-semibold">{step === "error" ? "Не вдалося завантажити файл" : "Перевірте файл"}</p>
+              <p className="mt-1 break-words">{errorMessage}</p>
+            </div>
+          </div>
+        )}
+
         {/* Units selection */}
         <fieldset
-          className="mt-[var(--bim-spacing-6)] border-t border-[var(--bim-color-border-default)] pt-[var(--bim-spacing-6)]"
+          className="mt-[var(--bim-spacing-6)] min-w-0"
           disabled={isBusy}
         >
           <legend className="text-sm font-semibold text-[var(--bim-color-text-primary)]">
             Одиниці виміру координат креслення
           </legend>
           <p className="mt-1 text-xs text-[var(--bim-color-text-secondary)]">
-            Вкажіть одиниці виміру або залиште автовизначення із заголовка DXF ($INSUNITS).
+            Виберіть одиниці, у яких збережено план, або визначте їх із заголовка DXF.
           </p>
 
           <div className="mt-[var(--bim-spacing-4)] grid gap-[var(--bim-spacing-3)] sm:grid-cols-3">
@@ -499,70 +789,6 @@ export function UploadForm() {
           </div>
         </fieldset>
 
-        {/* Real progress display */}
-        {isBusy && (
-          <div
-            className="mt-[var(--bim-spacing-6)] rounded-[var(--bim-radius-lg)] border border-[var(--bim-color-border-default)] bg-[var(--bim-color-surface-subtle)] p-[var(--bim-spacing-4)]"
-            role="status"
-            aria-live="polite"
-          >
-            <div className="flex items-center justify-between text-xs font-medium text-[var(--bim-color-text-primary)]">
-              <span className="inline-flex items-center gap-2">
-                {step === "success" ? (
-                  <CheckCircle2
-                    className="size-4 text-[var(--bim-color-semantic-success)]"
-                    aria-hidden="true"
-                  />
-                ) : (
-                  <Loader2
-                    className="size-4 animate-spin text-[var(--bim-color-brand-primary)]"
-                    aria-hidden="true"
-                  />
-                )}
-                {step === "creating" && "Створення запису креслення..."}
-                {step === "uploading" && `Завантаження у сховище: ${progress}%`}
-                {step === "success" && "Файл завантажено. Перехід до перегляду..."}
-              </span>
-              <span className="text-[var(--bim-color-text-secondary)]">
-                {step === "uploading" && totalBytes > 0
-                  ? `${formatBytes(loadedBytes)} / ${formatBytes(totalBytes)}`
-                  : null}
-              </span>
-            </div>
-
-            <div className="mt-[var(--bim-spacing-2)] h-2.5 w-full overflow-hidden rounded-full bg-[var(--bim-color-border-default)]">
-              <div
-                role="progressbar"
-                aria-valuenow={step === "creating" ? 10 : progress}
-                aria-valuemin={0}
-                aria-valuemax={100}
-                className={`h-full transition-all duration-150 ${
-                  step === "success"
-                    ? "bg-[var(--bim-color-semantic-success)]"
-                    : "bg-[var(--bim-color-brand-primary)]"
-                } ${step === "creating" ? "w-1/12 animate-pulse" : ""}`}
-                style={{
-                  width: step === "creating" ? "15%" : `${progress}%`,
-                }}
-              />
-            </div>
-          </div>
-        )}
-
-        {/* Error message alert */}
-        {errorMessage && (
-          <div
-            role="alert"
-            className="mt-[var(--bim-spacing-4)] flex items-start gap-[var(--bim-spacing-3)] rounded-[var(--bim-radius-lg)] border border-[var(--bim-color-semantic-error-border)] bg-[var(--bim-color-semantic-error-bg)] p-[var(--bim-spacing-4)] text-[var(--bim-color-semantic-error)]"
-          >
-            <AlertCircle className="size-5 shrink-0" aria-hidden="true" />
-            <div className="min-w-0 flex-1 text-sm break-words">
-              <p className="font-semibold">Помилка завантаження</p>
-              <p className="mt-0.5">{errorMessage}</p>
-            </div>
-          </div>
-        )}
-
         {/* Action submit button */}
         <div className="mt-[var(--bim-spacing-6)] flex flex-wrap items-center justify-end gap-[var(--bim-spacing-3)]">
           <button
@@ -573,13 +799,13 @@ export function UploadForm() {
             {step === "creating" && (
               <>
                 <Loader2 className="mr-2 size-4 animate-spin" aria-hidden="true" />
-                Створення...
+                Підготовка…
               </>
             )}
             {step === "uploading" && (
               <>
                 <Loader2 className="mr-2 size-4 animate-spin" aria-hidden="true" />
-                Завантаження ({progress}%)...
+                Завантаження…
               </>
             )}
             {step === "success" && (
