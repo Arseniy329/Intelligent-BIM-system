@@ -91,6 +91,8 @@ export async function listDrawings(signal?: AbortSignal): Promise<DrawingListIte
 }
 
 const publicErrors: Record<string, string> = {
+  TimeoutError: "Час обробки вичерпано. Спробуйте зберегти кожен поверх окремим DXF і завантажити його знову.",
+  MemoryError: "Для обробки забракло пам’яті. Видаліть зайві штриховки або розділіть креслення за поверхами.",
   LayerNotFoundError: "У DXF немає шару FIRE_ROOMS. Перевірте шари креслення.",
   NoValidContoursError: "На шарі FIRE_ROOMS не знайдено замкнених контурів приміщень.",
   CADParsingError: "Не вдалося прочитати DXF. Перевірте формат і вміст файла.",
@@ -113,6 +115,9 @@ export function drawingErrorMessage(error: unknown): string {
     return "Сеанс завершився. Увійдіть у свій обліковий запис знову.";
   if (error instanceof ApiHttpError) {
     if (error.detail && Object.hasOwn(publicErrors, error.detail)) return publicErrors[error.detail];
+    if (error.statusCode === 408 || error.statusCode === 504)
+      return "Сервер не відповів вчасно. Оновіть стан креслення перед повторною спробою. Якщо проблема повториться, розділіть DXF за поверхами.";
+    if (error.statusCode === 413) return "Файл завеликий для сервера. Спробуйте розділити креслення за поверхами.";
     if (error.statusCode === 403) return "У вас немає доступу до цього креслення.";
     if (error.statusCode === 404) return "Креслення або задачу обробки не знайдено.";
     if (error.statusCode === 409) return "Обробку вже запущено. Оновіть стан креслення.";

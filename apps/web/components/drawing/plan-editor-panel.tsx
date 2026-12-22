@@ -19,8 +19,8 @@ type EditorProps = {
   mode?: "rooms" | "devices"; onTable?: () => void;
 };
 
-export function PlanWorkPanel({ editor: e, rooms, devices, selectedRoomId, selectRoom, devicesEditable, disabled, mode = "rooms", onPlace, placementDisabled, onExit, viewerReady = true, hiddenDeviceTypes = [] }: EditorProps & {
-  viewerReady?: boolean; hiddenDeviceTypes?: string[];
+export function PlanWorkPanel({ editor: e, rooms, devices, selectedRoomId, selectRoom, devicesEditable, disabled, mode = "rooms", onPlace, placementDisabled, onExit, viewerReady = true, hiddenDeviceTypes = [], processingFailed = false }: EditorProps & {
+  viewerReady?: boolean; hiddenDeviceTypes?: string[]; processingFailed?: boolean;
   onPlace?: () => void; placementDisabled?: boolean; onExit?: () => void;
 }) {
   const blocked = disabled || e.blocked;
@@ -41,7 +41,11 @@ export function PlanWorkPanel({ editor: e, rooms, devices, selectedRoomId, selec
     <button disabled={blocked || mode === "devices" && !devicesEditable} onClick={() => mode === "rooms" ? e.beginRoom() : e.beginDevice()}>
       {mode === "rooms" ? "Додати кімнату" : "Додати прилад"}
     </button>
-    {mode === "rooms" ? <>
+    {mode === "rooms" ? processingFailed || !rooms.length ? (
+      <small role="status">{e.draft ? "Є незбережені зміни" : processingFailed
+        ? "Помилка обробки. Підтвердження недоступне."
+        : "Немає кімнат для підтвердження."}</small>
+    ) : <>
       <p>{rooms.filter(room => room.confirmed).length} із {rooms.length} підтверджено</p>
       <small>{e.draft ? "Є незбережені зміни" : rooms.some(room => !room.confirmed) ? "Перевірте решту кімнат" : "Усі кімнати підтверджено"}</small>
       <button className={styles.primary} disabled={blocked || !rooms.some(room => !room.confirmed)} onClick={e.confirmAll}>Підтвердити всі</button>

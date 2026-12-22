@@ -22,6 +22,9 @@ import { uploadFileToSignedUrl, StorageUploadError } from "@/lib/storage-upload"
 
 const MAX_FILE_SIZE_BYTES = 50 * 1024 * 1024; // 50 MiB (52,428,800 bytes)
 
+const sizeError = "Файл завеликий: максимум 50 МБ. Спробуйте виконати PURGE в AutoCAD, видалити штриховки або зберегти кожен поверх окремим файлом.";
+const uploadTimeout = "Час очікування завантаження вичерпано. Перевірте з’єднання та спробуйте ще раз.";
+
 type UploadStep = "idle" | "creating" | "uploading" | "success" | "error";
 
 type CachedDrawingUpload = {
@@ -49,7 +52,7 @@ function validateDxfFile(file: File): string | null {
     return "Вибраний файл порожній (0 байтів). Будь ласка, виберіть коректний DXF-файл.";
   }
   if (file.size > MAX_FILE_SIZE_BYTES) {
-    return `Розмір файлу (${formatBytes(file.size)}) перевищує максимально допустимі 50 МіБ.`;
+    return sizeError;
   }
   return null;
 }
@@ -86,6 +89,9 @@ export function UploadForm() {
   const handleSelectFile = useCallback((selectedFile: File) => {
     const validationError = validateDxfFile(selectedFile);
     if (validationError) {
+      setFile(null);
+      setCachedUpload(null);
+      setStep("idle");
       setErrorMessage(validationError);
       showErrorToast(validationError);
       return;
@@ -259,6 +265,7 @@ export function UploadForm() {
       });
 
       // Step 3: Success -> navigate to /drawings/[id]
+      setProgress(100);
       setStep("success");
       setCachedUpload(null);
       router.push(`/drawings/${targetDrawingId}`);
@@ -274,6 +281,11 @@ export function UploadForm() {
         message = "Для завантаження креслення необхідно увійти в систему.";
       } else if (err instanceof ApiConfigurationError) {
         message = "Помилка конфігурації API. Будь ласка, зверніться до адміністратора.";
+      } else if ((err instanceof ApiHttpError || err instanceof StorageUploadError) && err.statusCode === 413) {
+        message = sizeError;
+      } else if ((err instanceof ApiHttpError || err instanceof StorageUploadError) &&
+        (err.statusCode === 408 || err.statusCode === 504)) {
+        message = uploadTimeout;
       } else if (err instanceof ApiHttpError) {
         if (err.statusCode === 401 || err.statusCode === 403) {
           message = "Необхідно увійти в систему для завантаження креслення.";
@@ -385,7 +397,7 @@ export function UploadForm() {
               </button>
 
               <p className="mt-[var(--bim-spacing-1)] text-xs text-[var(--bim-color-text-secondary)]">
-                Підтримується лише формат .dxf (максимальний розмір 50 МіБ)
+                Підтримується лише формат .dxf (максимальний розмір 50 МБ (52 428 800 байтів))
               </p>
             </div>
           )}
@@ -533,16 +545,17 @@ export function UploadForm() {
             <div className="mt-[var(--bim-spacing-2)] h-2.5 w-full overflow-hidden rounded-full bg-[var(--bim-color-border-default)]">
               <div
                 role="progressbar"
-                aria-valuenow={step === "creating" ? 10 : progress}
+                aria-label={step === "creating" ? "Підготовка завантаження" : "Завантаження DXF"}
+                aria-valuenow={step === "creating" ? undefined : progress}
                 aria-valuemin={0}
                 aria-valuemax={100}
                 className={`h-full transition-all duration-150 ${
                   step === "success"
                     ? "bg-[var(--bim-color-semantic-success)]"
                     : "bg-[var(--bim-color-brand-primary)]"
-                } ${step === "creating" ? "w-1/12 animate-pulse" : ""}`}
+                } ${step === "creating" ? "animate-pulse" : ""}`}
                 style={{
-                  width: step === "creating" ? "15%" : `${progress}%`,
+                  width: step === "creating" ? "100%" : `${progress}%`,
                 }}
               />
             </div>

@@ -13,7 +13,7 @@ const { viewer } = vi.hoisted(() => ({ viewer: vi.fn() }));
 vi.mock("@/components/drawing/drawing-viewer", () => ({
   DrawingViewer: (props: DrawingViewerProps) => {
     viewer(props);
-    return <div data-testid="viewer" data-source={props.url} />;
+    return <div data-testid="viewer" data-source={props.url}>{props.workPanel}</div>;
   },
 }));
 vi.mock("@/lib/supabase/client", () => ({ createClient: () => ({ auth: {
@@ -128,6 +128,7 @@ it("blocks duplicate process clicks and simultaneous placement", async () => {
   const button = await screen.findByRole("button", { name: "Обробити" });
   fireEvent.click(button);
   fireEvent.click(button);
+  expect(await screen.findByText(/Обробляємо DXF/)).toBeVisible();
   await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
   expect(screen.getByRole("button", { name: "Розмістити" })).toBeDisabled();
   current = rooms;
@@ -161,6 +162,9 @@ it("does not place or report success for an empty room result", async () => {
   current = { ...rooms, rooms: [] };
   mount();
   await screen.findByText("Приміщень не знайдено.");
+  expect(screen.getByRole("link", { name: "Як підготувати DXF" })).toHaveAttribute("href", "/dxf-guide");
+  expect(screen.getByText("Немає кімнат для підтвердження.")).toBeVisible();
+  expect(screen.queryByText(/Усі кімнати підтверджено|0 із 0 підтверджено/)).toBeNull();
   expect(screen.getByRole("button", { name: "Розмістити" })).toBeDisabled();
   expect(screen.getByRole("button", { name: "Завантажити DXF результату" })).toBeDisabled();
 });

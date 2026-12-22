@@ -265,6 +265,8 @@ function DrawingDetailContent({
   const error = state.detail.error || state.process.error || state.place.error || state.jobError;
   const processingFailed = state.currentJob?.status === "failed";
   const isProcessingError = isDrawingProcessingFailed(metadata.status) || processingFailed;
+  const processingNow = state.process.isPending || (state.busy && !state.place.isPending && !state.timedOut);
+  const emptyRooms = !!result && !result.rooms.length && !isProcessingError && !processingNow && !state.process.error;
   const processingFailureMessage = isProcessingError
     ? processingErrorMessage(
         result?.drawing.errorMessage ??
@@ -416,15 +418,29 @@ function DrawingDetailContent({
         }}>Підтвердити повторну обробку</button>{" "}
         <button className={button} onClick={() => setConfirmReprocess(false)}>Скасувати</button>
       </div>}
+      {processingNow && (
+        <p role="status" className="rounded-lg border p-3 text-sm">
+          {state.currentJob?.status === "queued" ? "Креслення в черзі." : "Обробляємо DXF і шукаємо приміщення."} Для великих файлів це може тривати до 5 хвилин.
+        </p>
+      )}
+      {metadata.status === "uploaded" && !state.busy && !isProcessingError && !state.process.error && (
+        <p role="status" className="text-sm">Файл завантажено. У меню «Дії з кресленням» (⋯) виберіть «Обробити».</p>
+      )}
+      {emptyRooms && (
+        <div role="status" className="rounded-lg border p-3 text-sm">
+          Не вдалося розпізнати приміщення. Перевірте, чи замкнені контури стін.{" "}
+          <a className="underline" href="/dxf-guide" target="_blank" rel="noopener noreferrer">Як підготувати DXF</a>
+        </div>
+      )}
       {error && <p role="alert" className={errorMessage}>{drawingErrorMessage(error)}</p>}
       {isProcessingError && (
         <div role="alert" data-slot="processing-error-banner" className={cn(errorMessage, "space-y-3")}>
-          <div className="space-y-1">
+          {!processingNow && <div className="space-y-1">
             <p className="font-medium">{processingFailureMessage}</p>
             <p className="text-xs">
               Ви можете повторити обробку поточного файла або завантажити оновлений DXF через «Замінити файл».
             </p>
-          </div>
+          </div>}
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
@@ -617,7 +633,7 @@ function DrawingDetailContent({
                 selectFinding(finding);
               }}
               roomTypes={roomTypes.data} layers={layers} mode={mode} onModeChange={setMode}
-              workPanel={result && !demo && activeTab === "plan" ? <PlanWorkPanel viewerReady={!!controller} hiddenDeviceTypes={layers.hiddenDeviceTypes} mode={mode} editor={editor} rooms={result.rooms} devices={result.devices} selectedRoomId={selectedRoomId}
+              workPanel={result && !demo && activeTab === "plan" ? <PlanWorkPanel processingFailed={isProcessingError} viewerReady={!!controller} hiddenDeviceTypes={layers.hiddenDeviceTypes} mode={mode} editor={editor} rooms={result.rooms} devices={result.devices} selectedRoomId={selectedRoomId}
                 selectRoom={setSelectedRoomId} devicesEditable={metadata.status === "processed"} disabled={state.busy || updateRoomMutation.isPending || state.detail.isFetching}
                 onPlace={api.placeDrawing ? state.startPlacement : undefined} placementDisabled={!result.rooms.length || hasPlacementBlocking} onExit={() => setMode("rooms")} /> : undefined}
               zones={features.data?.zones} exits={features.data?.exits}
@@ -627,6 +643,7 @@ function DrawingDetailContent({
             <aside className={workspaceStyles.inspector}>
               {activeTab === "findings" ? <FindingsPanel findings={currentFindings} rooms={result?.rooms ?? []} devices={result?.devices ?? []}
                 selectedId={effectiveFindingId} markerActivation={markerActivation} onSelect={selectFinding} loading={findingsSuspended || findingsApplicable && (findings.isPending || findings.isFetching)}
+                processingFailed={!processingNow && (isProcessingError || !!state.process.error)} emptyResult={emptyRooms}
                 error={findings.error} checked={metadata.status === "processed" && !!result?.rooms.length} retry={() => void findings.refetch()}
                 blocked={editor.blocked} rules={rules.isError || rules.isFetching ? undefined : rules.data} rulesLoading={rules.isFetching} rulesError={rules.isError} retryRules={() => void rules.refetch()} /> : <>
               {result && !demo ? <PlanEditorPanel roomTypes={roomTypes.data} rulesLoading={rules.isFetching} rulesError={rules.isError} rules={rules.isError ? undefined : rules.data} mode={mode} onTable={() => navigateTab("rooms")} editor={editor} rooms={result.rooms} devices={result.devices} selectedRoomId={selectedRoomId}
