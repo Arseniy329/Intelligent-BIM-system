@@ -10,12 +10,14 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, ConfigDict
 from supabase import Client
 
 from src.core.auth import CurrentUser, get_current_user
 from src.infrastructure.supabase import get_supabase_client
+from src.modules.rules.import_service import parse_rules_csv
+from src.modules.users.router import require_admin
 
 router = APIRouter(prefix="/rules", tags=["rules"])
 
@@ -129,3 +131,58 @@ async def list_rules(
         if isinstance(row, dict)
     ]
     return RulesResponse(items=items, total=len(items))
+
+
+class RowErrorResponse(BaseModel):
+    """Помилки одного рядка завантаженого файлу."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    row: int
+    rule_id: str | None = None
+    messages: list[str]
+
+
+class ImportResponse(BaseModel):
+    """Підсумок імпорту каталогу правил."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    total: int
+    imported: int
+    failed: int
+    errors: list[RowErrorResponse]
+
+
+@router.post("/import", response_model=ImportResponse)
+async def import_rules(
+    request: Request,
+    supabase: Annotated[Client, Depends(get_supabase_client)],
+    _admin: Annotated[CurrentUser, Depends(require_admin)],
+) -> ImportResponse:
+    """Імпорт каталогу правил з CSV (лише адміністратор) — BIM-298.
+
+    Тіло запиту — сирий CSV (Content-Type: text/csv), у форматі
+    `supabase/data/rules.csv`. Кожен рядок валідується (дзеркало CHECK-обмежень
+    таблиці `rules`); некоректні рядки повертаються як помилки по рядках і НЕ
+    імпортуються. Валідні рядки upsert-яться за `rule_id`, тож повторний імпорт
+    оновлює значення без зміни коду.
+    """
+    body = await request.body()
+    text = body.decode("utf-8-sig", errors="replace")
+    parsed = parse_rules_csv(text)
+
+    imported = 0
+    if parsed.rows:
+        supabase.table("rules").upsert(parsed.rows, on_conflict="rule_id").execute()
+        imported = len(parsed.rows)
+
+    return ImportResponse(
+        total=parsed.total,
+        imported=imported,
+        failed=len(parsed.errors),
+        errors=[
+            RowErrorResponse(row=e.row, rule_id=e.rule_id, messages=e.messages)
+            for e in parsed.errors
+        ],
+    )

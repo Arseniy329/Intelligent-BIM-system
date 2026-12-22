@@ -60,6 +60,22 @@ NEXT_PUBLIC_SUPABASE_URL=[https://qgkxerxiyzpbeczkpbpj.supabase.co](https://qgkx
    supabase db push
    ```
 
+5. Load the fire-safety rules catalog (BIM-298 — **required**: migrations no longer
+   seed norms, and placement/resolver returns nothing on an empty catalog). The
+   bootstrap validates `supabase/data/rules.csv` with the same parser as the admin
+   import API and emits deterministic SQL:
+
+   ```bash
+   PYTHONPATH=apps/api python3 -m src.modules.rules.load_catalog \
+     supabase/data/rules.csv | psql "$DATABASE_URL" -v ON_ERROR_STOP=1
+   # readiness gate — must print 24:
+   psql "$DATABASE_URL" -Atc "select count(*) from public.rules"
+   ```
+
+   The bootstrap exits non-zero (and writes nothing) if any row is invalid or the
+   catalog is empty, so a release step can gate environment readiness on it.
+   Admins can later update the catalog from the site via `POST /api/v1/rules/import`.
+
 ## BIM-62 → BIM-63 / Sprint 3
 
 Після upload сторінка `/drawings/[id]` отримує метадані через

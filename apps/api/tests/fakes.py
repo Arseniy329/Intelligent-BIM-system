@@ -52,7 +52,15 @@ class FakeTable:
         self.inserts.extend(values if isinstance(values, list) else [values])
         return self
 
-    def upsert(self, values: dict[str, Any] | list[dict[str, Any]]) -> "FakeTable":
+    def upsert(
+        self,
+        values: dict[str, Any] | list[dict[str, Any]],
+        *,
+        on_conflict: str | None = None,
+        **_kwargs: Any,
+    ) -> "FakeTable":
+        # ``on_conflict`` (and other supabase-py kwargs) are accepted and ignored;
+        # the fake records the payload like an insert.
         return self.insert(values)
 
     def delete(self) -> "FakeTable":
