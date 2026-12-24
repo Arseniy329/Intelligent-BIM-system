@@ -1,5 +1,6 @@
 "use client";
 
+import type { ReactNode } from "react";
 import Link from "next/link";
 import Image from "next/image";
 import { usePathname } from "next/navigation";
@@ -12,8 +13,10 @@ export type AppHeaderNavItem = {
 
 export function AppHeader({
   navItems = [],
+  adminSlot,
 }: {
   navItems?: AppHeaderNavItem[];
+  adminSlot?: ReactNode;
 }) {
   const pathname = usePathname();
   const workspace = pathname === "/drawing-preview" || /^\/drawings\/[^/]+$/.test(pathname ?? "");
@@ -27,6 +30,7 @@ export function AppHeader({
       <details><summary aria-label="Меню облікового запису" /><nav aria-label="Основна навігація">
         <Link href="/drawings">Мої креслення</Link>
         {navItems.map(item => <Link key={item.href} href={item.href}>{item.label}</Link>)}
+        {adminSlot}
         <LogoutButton />
       </nav></details>
     </div>

@@ -10,7 +10,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, ConfigDict
 from supabase import Client
 
@@ -94,7 +94,7 @@ def _as_datetime(value: Any) -> datetime | None:
 
 def _as_status(row: dict[str, Any]) -> str:
     raw = str(
-        row.get("status") or row.get("verification_status") or "needs_verification"
+        row.get("verification_status") or row.get("status") or "needs_verification"
     )
     return _STATUS_ALIASES.get(raw, raw)
 
@@ -169,7 +169,13 @@ async def import_rules(
     оновлює значення без зміни коду.
     """
     body = await request.body()
-    text = body.decode("utf-8-sig", errors="replace")
+    try:
+        text = body.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Файл має бути у кодуванні UTF-8 (виявлено некоректні байти).",
+        ) from exc
     parsed = parse_rules_csv(text)
 
     imported = 0

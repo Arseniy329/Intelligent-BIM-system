@@ -350,5 +350,185 @@ class TestApiAndBootstrapAgree(unittest.TestCase):
             self.assertNotIn(f"'{rid}'", sql)
 
 
+class TestRulesStatusConflictRegression(unittest.TestCase):
+    """P1: конфлікт status і verification_status відхиляється (канон — другий)."""
+
+    def setUp(self) -> None:
+        self.rules_table = FakeTable([])
+        self.supabase = fake_supabase({"rules": self.rules_table})
+        app.dependency_overrides[get_supabase_client] = lambda: self.supabase
+        app.dependency_overrides[get_current_user] = lambda: CurrentUser(
+            id="u-admin", email="admin@example.com", role="admin"
+        )
+        self.client = TestClient(app)
+
+    def tearDown(self) -> None:
+        app.dependency_overrides.clear()
+
+    def test_conflicting_status_directions_rejected_and_valid_kept(self) -> None:
+        csv_text = _csv(
+            # Конфлікт 1: status=verified, verification_status=needs_review без джерела
+            "CONFLICT_V_NR,Назва,smoke_detector,ДБН,,{},9,max_grid_spacing_m,,,3.5,,"
+            "verified,needs_review",
+            # Конфлікт 2: status=needs_review, verification_status=verified з джерелом
+            "CONFLICT_NR_V,Назва,smoke_detector,ДБН,6.5,{},9,max_grid_spacing_m,,,3.5,"
+            "https://uas.gov.ua/,needs_review,verified",
+            # Валідний needs_review (порожній status наслідує verification_status)
+            "OK_NR_EMPTY,Попереднє,smoke_detector,ДБН,,{},8,max_grid_spacing_m,,,3.5,,"
+            ",needs_review",
+            # Валідний verified із джерелом і пунктом
+            "OK_VERIFIED,Перевірене,smoke_detector,ДБН,6.5,{},9,max_grid_spacing_m,,,3.5,"
+            "https://uas.gov.ua/,verified,verified",
+        )
+        resp = self.client.post(
+            "/api/v1/rules/import",
+            content=csv_text.encode("utf-8"),
+            headers={"content-type": "text/csv"},
+        )
+        self.assertEqual(resp.status_code, 200, resp.text)
+        body = resp.json()
+        self.assertEqual(body["total"], 4)
+        self.assertEqual(body["imported"], 2)
+        self.assertEqual(body["failed"], 2)
+        self.assertEqual(
+            {e["rule_id"] for e in body["errors"]},
+            {"CONFLICT_V_NR", "CONFLICT_NR_V"},
+        )
+        self.assertEqual(
+            {row["rule_id"] for row in self.rules_table.inserts},
+            {"OK_NR_EMPTY", "OK_VERIFIED"},
+        )
+        nr_row = next(
+            r for r in self.rules_table.inserts if r["rule_id"] == "OK_NR_EMPTY"
+        )
+        self.assertEqual(nr_row["status"], "needs_review")
+        self.assertEqual(nr_row["verification_status"], "needs_review")
+
+    def test_get_rules_prefers_canonical_verification_status_over_status(self) -> None:
+        self.rules_table.rows = [
+            {
+                "id": "uuid-legacy-conflict",
+                "rule_id": "LEGACY_CONFLICT",
+                "name": "Конфліктне правило в БД",
+                "device_type": "smoke_detector",
+                "document": "ДБН",
+                "clause": None,
+                "source_url": None,
+                "value": 9,
+                "threshold": 9,
+                "value_kind": "max_grid_spacing_m",
+                "room_types": [],
+                "status": "verified",
+                "verification_status": "needs_review",
+            }
+        ]
+        resp = self.client.get("/api/v1/rules")
+        self.assertEqual(resp.status_code, 200, resp.text)
+        item = resp.json()["items"][0]
+        self.assertEqual(item["status"], "needs_verification")
+
+
+class TestRulesUtf8StrictRegression(unittest.TestCase):
+    """P1: невалідний UTF-8 відхиляється без upsert; BOM + кирилиця зберігаються."""
+
+    def setUp(self) -> None:
+        self.rules_table = FakeTable([])
+        self.supabase = fake_supabase({"rules": self.rules_table})
+        app.dependency_overrides[get_supabase_client] = lambda: self.supabase
+        app.dependency_overrides[get_current_user] = lambda: CurrentUser(
+            id="u-admin", email="admin@example.com", role="admin"
+        )
+        self.client = TestClient(app)
+
+    def tearDown(self) -> None:
+        app.dependency_overrides.clear()
+
+    def test_invalid_utf8_byte_in_name_rejected_without_upsert(self) -> None:
+        raw = (
+            HEADER
+            + "\nBAD_NAME,__BYTE__,smoke_detector,ДБН,6.5,{},9,"
+            "max_grid_spacing_m,,,3.5,https://uas.gov.ua/,verified,verified\n"
+        ).encode("utf-8").replace(b"__BYTE__", b"bad\xffname")
+        resp = self.client.post(
+            "/api/v1/rules/import",
+            content=raw,
+            headers={"content-type": "text/csv"},
+        )
+        self.assertIn(resp.status_code, (400, 422), resp.text)
+        self.assertEqual(self.rules_table.inserts, [])
+
+    def test_invalid_utf8_byte_in_rule_id_rejected_without_upsert(self) -> None:
+        raw = (
+            HEADER
+            + "\n__ID__,Назва,smoke_detector,ДБН,6.5,{},9,max_grid_spacing_m,,,3.5,"
+            "https://uas.gov.ua/,verified,verified\n"
+        ).encode("utf-8").replace(b"__ID__", b"RULE_\xff_1")
+        resp = self.client.post(
+            "/api/v1/rules/import",
+            content=raw,
+            headers={"content-type": "text/csv"},
+        )
+        self.assertIn(resp.status_code, (400, 422), resp.text)
+        self.assertEqual(self.rules_table.inserts, [])
+
+    def test_utf8_bom_and_cyrillic_preserved_exactly(self) -> None:
+        csv_text = _csv(
+            "CYR_RULE,Крок сітки для димових сповіщувачів,smoke_detector,"
+            "ДБН В.2.5-56:2014,п. 6.5,{},9,max_grid_spacing_m,,,3.5,"
+            "https://uas.gov.ua/,verified,verified"
+        )
+        raw = b"\xef\xbb\xbf" + csv_text.encode("utf-8")
+        resp = self.client.post(
+            "/api/v1/rules/import",
+            content=raw,
+            headers={"content-type": "text/csv"},
+        )
+        self.assertEqual(resp.status_code, 200, resp.text)
+        body = resp.json()
+        self.assertEqual(body["imported"], 1)
+        self.assertEqual(body["failed"], 0)
+        self.assertEqual(self.rules_table.inserts[0]["rule_id"], "CYR_RULE")
+        self.assertEqual(
+            self.rules_table.inserts[0]["name"],
+            "Крок сітки для димових сповіщувачів",
+        )
+
+
+class TestRulesRowNumberingRegression(unittest.TestCase):
+    """P2: 1-based індекс запису даних (без заголовка) і окрема помилка заголовка."""
+
+    def test_multiline_quoted_record_keeps_data_record_index(self) -> None:
+        csv_text = _csv(
+            'BAD_FIRST,"Перший\nбагаторядковий запис",smoke_detector,ДБН,6.5,{},-5,'
+            "max_grid_spacing_m,,,3.5,https://uas.gov.ua/,verified,verified",
+            'BAD_SECOND,"Другий запис",laser,ДБН,6.5,{},9,'
+            "max_grid_spacing_m,,,3.5,https://uas.gov.ua/,verified,verified",
+        )
+        result = parse_rules_csv(csv_text)
+        self.assertEqual(result.rows, [])
+        self.assertEqual([(e.row, e.rule_id) for e in result.errors], [
+            (1, "BAD_FIRST"),
+            (2, "BAD_SECOND"),
+        ])
+
+    def test_missing_column_returns_zero_imported_and_single_header_error(self) -> None:
+        bad_header = (
+            "rule_id,name,device_type,document,conditions,value,value_kind,"
+            "room_types,min_height_m,max_height_m,source_url,status,verification_status"
+        )
+        csv_text = (
+            bad_header
+            + "\nR1,Назва,smoke_detector,ДБН,{},9,max_grid_spacing_m,,,3.5,"
+            "https://uas.gov.ua/,verified,verified\n"
+        )
+        result = parse_rules_csv(csv_text)
+        self.assertEqual(result.rows, [])
+        self.assertEqual(result.total, 1)
+        self.assertEqual(len(result.errors), 1)
+        self.assertEqual(result.errors[0].row, 0)
+        self.assertIsNone(result.errors[0].rule_id)
+        self.assertEqual(result.errors[0].messages, ["Відсутні колонки: clause"])
+
+
 if __name__ == "__main__":
     unittest.main()
