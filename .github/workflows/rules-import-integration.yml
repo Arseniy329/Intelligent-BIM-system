@@ -2,25 +2,6 @@ name: Rules Import Postgres Integration
 
 on:
   pull_request:
-    paths:
-      - "apps/api/src/modules/rules/**"
-      - "apps/api/src/modules/placement/service.py"
-      - "apps/api/src/core/auth.py"
-      - "apps/api/tests/test_rules_import_postgres.py"
-      - "apps/api/tests/test_rules_import_guard.py"
-      - "apps/web/lib/api/rules.ts"
-      - "apps/web/lib/rules/room-type-rules.ts"
-      - "apps/web/components/admin/rules-import*.tsx"
-      - "apps/web/components/admin/admin-section-header.tsx"
-      - "apps/web/components/layout/admin-nav-links.tsx"
-      - "apps/web/components/rules/rules-table.tsx"
-      - "apps/web/app/admin/layout.tsx"
-      - "apps/web/app/admin/rules/**"
-      - "apps/web/tests/admin-rules-api.test.ts"
-      - "apps/web/tests/admin-rules-page.test.tsx"
-      - "supabase/migrations/**"
-      - "supabase/tests/supabase_stubs.sql"
-      - ".github/workflows/rules-import-integration.yml"
   workflow_dispatch:
 
 permissions:
