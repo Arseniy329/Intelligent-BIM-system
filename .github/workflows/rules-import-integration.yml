@@ -7,6 +7,17 @@ on:
       - "apps/api/src/modules/placement/service.py"
       - "apps/api/src/core/auth.py"
       - "apps/api/tests/test_rules_import_postgres.py"
+      - "apps/api/tests/test_rules_import_guard.py"
+      - "apps/web/lib/api/rules.ts"
+      - "apps/web/lib/rules/room-type-rules.ts"
+      - "apps/web/components/admin/rules-import*.tsx"
+      - "apps/web/components/admin/admin-section-header.tsx"
+      - "apps/web/components/layout/admin-nav-links.tsx"
+      - "apps/web/components/rules/rules-table.tsx"
+      - "apps/web/app/admin/layout.tsx"
+      - "apps/web/app/admin/rules/**"
+      - "apps/web/tests/admin-rules-api.test.ts"
+      - "apps/web/tests/admin-rules-page.test.tsx"
       - "supabase/migrations/**"
       - "supabase/tests/supabase_stubs.sql"
       - ".github/workflows/rules-import-integration.yml"
@@ -41,7 +52,7 @@ jobs:
       - name: Install PostgreSQL client
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends postgresql-client
 
-      - name: Bootstrap stubs, authenticator role, and apply migrations
+      - name: Provision unique disposable DB, sentinel DB, marker, and migrations
         env:
           PGHOST: 127.0.0.1
           PGPORT: "5432"
@@ -50,12 +61,34 @@ jobs:
           PGDATABASE: postgres
         run: |
           set -euo pipefail
-          psql -X -v ON_ERROR_STOP=1 -f supabase/tests/supabase_stubs.sql
+          RAND_SUFFIX=$(python3 -c "import secrets; print(secrets.token_hex(4))")
+          TEST_DB_NAME="bim_rules_test_${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}_${RAND_SUFFIX}"
+          SENTINEL_DB_NAME="bim_rules_test_nomarker_${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}_${RAND_SUFFIX}"
+          SHA_SHORT=$(echo "${GITHUB_SHA}" | cut -c1-12)
+          MARKER_TOKEN="marker_${SHA_SHORT}_$(python3 -c "import secrets; print(secrets.token_hex(12))")"
+
+          echo "::add-mask::$MARKER_TOKEN"
+          {
+            echo "TEST_DB_NAME=$TEST_DB_NAME"
+            echo "TEST_SENTINEL_DB_NAME=$SENTINEL_DB_NAME"
+            echo "TEST_MARKER_TOKEN=$MARKER_TOKEN"
+            echo "TEST_PG_PORT=5432"
+            echo "TEST_POSTGREST_PORT=3000"
+          } >> "$GITHUB_ENV"
+
+          echo "Creating disposable test DB: $TEST_DB_NAME"
+          createdb -h 127.0.0.1 -p 5432 -U postgres "$TEST_DB_NAME"
+
+          psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U postgres -d "$TEST_DB_NAME" -f supabase/tests/supabase_stubs.sql
           for f in $(ls supabase/migrations/*.sql | sort); do
             echo "Applying $f"
-            psql -X -q -v ON_ERROR_STOP=1 -f "$f"
+            psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U postgres -d "$TEST_DB_NAME" -f "$f"
           done
-          psql -X -v ON_ERROR_STOP=1 <<'SQL'
+
+          psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U postgres -d "$TEST_DB_NAME" \
+            -v marker_token="$MARKER_TOKEN" \
+            -v db_name="$TEST_DB_NAME" \
+            -v commit_sha="$GITHUB_SHA" <<'SQL'
           do $$
           begin
             if not exists (select 1 from pg_roles where rolname = 'authenticator') then
@@ -63,9 +96,61 @@ jobs:
             end if;
           end $$;
           grant anon, authenticated, service_role to authenticator;
+
+          -- Test-only provisioning marker (NOT part of supabase/migrations/ or prod).
+          create table if not exists public._rules_import_test_marker (
+            marker_id integer primary key check (marker_id = 1),
+            marker_token text not null,
+            db_name text not null,
+            commit_sha text not null,
+            created_at timestamptz not null default now()
+          );
+          alter table public._rules_import_test_marker enable row level security;
+          revoke all on public._rules_import_test_marker from anon, authenticated;
+          grant select on public._rules_import_test_marker to service_role;
+          create policy "marker_service_role_select" on public._rules_import_test_marker
+            for select to service_role using (true);
+          insert into public._rules_import_test_marker (marker_id, marker_token, db_name, commit_sha)
+          values (1, :'marker_token', :'db_name', :'commit_sha')
+          on conflict (marker_id) do update
+            set marker_token = excluded.marker_token,
+                db_name = excluded.db_name,
+                commit_sha = excluded.commit_sha;
           SQL
 
-      - name: Generate ephemeral JWTs and start PostgREST
+          # Second dummy local DB WITHOUT the provisioning marker for negative guard tests.
+          echo "Creating sentinel DB without marker: $SENTINEL_DB_NAME"
+          createdb -h 127.0.0.1 -p 5432 -U postgres "$SENTINEL_DB_NAME"
+          psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U postgres -d "$SENTINEL_DB_NAME" -f supabase/tests/supabase_stubs.sql
+          for f in $(ls supabase/migrations/*.sql | sort); do
+            psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U postgres -d "$SENTINEL_DB_NAME" -f "$f"
+          done
+          psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U postgres -d "$SENTINEL_DB_NAME" <<'SQL'
+          insert into public.rules (
+            id, rule_id, name, device_type, document, clause, conditions,
+            value, threshold, value_kind, room_types, min_height_m, max_height_m,
+            source_url, status, verification_status
+          ) values (
+            '66666666-6666-4666-8666-666666666666',
+            'SENTINEL_KEEP_ME',
+            'Недоторканний рядок без маркера',
+            'smoke_detector',
+            'ДБН В.2.5-56:2014',
+            null,
+            '{}'::jsonb,
+            9,
+            9,
+            'max_grid_spacing_m',
+            '{}'::text[],
+            null,
+            3.5,
+            null,
+            'needs_review',
+            'needs_review'
+          );
+          SQL
+
+      - name: Generate ephemeral JWTs and start PostgREST on disposable DB
         run: |
           set -euo pipefail
           JWT_SECRET=$(python3 -c "import secrets; print(secrets.token_hex(32))")
@@ -106,7 +191,7 @@ jobs:
           } >> "$GITHUB_ENV"
 
           docker run -d --name postgrest-ci --network host \
-            -e PGRST_DB_URI="postgres://authenticator:authenticator@127.0.0.1:5432/postgres" \
+            -e PGRST_DB_URI="postgres://authenticator:authenticator@127.0.0.1:5432/${TEST_DB_NAME}" \
             -e PGRST_DB_SCHEMAS="public" \
             -e PGRST_DB_ANON_ROLE="anon" \
             -e PGRST_JWT_SECRET="$JWT_SECRET" \
@@ -116,7 +201,7 @@ jobs:
 
           for i in $(seq 1 30); do
             if curl -sf http://127.0.0.1:3000/ >/dev/null 2>&1; then
-              echo "PostgREST is ready on 127.0.0.1:3000"
+              echo "PostgREST is ready on 127.0.0.1:3000 -> ${TEST_DB_NAME}"
               exit 0
             fi
             sleep 1
@@ -135,6 +220,9 @@ jobs:
       - name: Install API runtime dependencies
         run: pip install -r apps/api/requirements.txt
 
+      - name: Run safety guard unit regressions
+        run: python -m unittest apps/api/tests/test_rules_import_guard.py -v
+
       - name: Run real Postgres + PostgREST rules import integration proof
         env:
           RULES_DB_INTEGRATION_ENABLED: "1"
@@ -142,10 +230,22 @@ jobs:
           PGPORT: "5432"
           PGUSER: postgres
           PGPASSWORD: postgres
-          PGDATABASE: postgres
+          PGDATABASE: ${{ env.TEST_DB_NAME }}
           POSTGREST_URL: http://127.0.0.1:3000
         run: python -m unittest apps/api/tests/test_rules_import_postgres.py -v
 
-      - name: Stop PostgREST container
+      - name: Stop PostgREST and drop disposable databases
         if: always()
-        run: docker rm -f postgrest-ci >/dev/null 2>&1 || true
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: "5432"
+          PGUSER: postgres
+          PGPASSWORD: postgres
+        run: |
+          docker rm -f postgrest-ci >/dev/null 2>&1 || true
+          if [ -n "${TEST_DB_NAME:-}" ]; then
+            dropdb --if-exists -h 127.0.0.1 -p 5432 -U postgres "$TEST_DB_NAME" >/dev/null 2>&1 || true
+          fi
+          if [ -n "${TEST_SENTINEL_DB_NAME:-}" ]; then
+            dropdb --if-exists -h 127.0.0.1 -p 5432 -U postgres "$TEST_SENTINEL_DB_NAME" >/dev/null 2>&1 || true
+          fi
