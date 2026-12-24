@@ -203,6 +203,17 @@ def parse_rules_csv(text: str) -> ImportResult:
             )
         if status is not None and status not in STATUSES:
             messages.append(f"status поза переліком: {status}")
+        if (
+            status is not None
+            and verification_status is not None
+            and status in STATUSES
+            and verification_status in STATUSES
+            and status != verification_status
+        ):
+            messages.append(
+                f"конфлікт status ({status}) і "
+                f"verification_status ({verification_status})"
+            )
 
         clause = _clean(raw_row.get("clause"))
         source_url = _clean(raw_row.get("source_url"))
@@ -258,7 +269,7 @@ def parse_rules_csv(text: str) -> ImportResult:
                 "min_height_m": min_h,
                 "max_height_m": max_h,
                 "source_url": source_url or None,
-                "status": status or verification_status,
+                "status": verification_status,
                 "verification_status": verification_status,
             }
         )

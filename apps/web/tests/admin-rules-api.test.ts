@@ -241,4 +241,53 @@ describe("Rules & Import API Client (BIM-303)", () => {
     expect(rules[1].room_type).toBeUndefined();
     expect(rules[2].room_type).toBe("kitchen");
   });
+
+  it("rejects invalid UTF-8 bytes in File strictly before calling fetch", async () => {
+    vi.stubEnv("NEXT_PUBLIC_API_URL", "https://api.bim.example");
+    const encoder = new TextEncoder();
+    const headerBytes = encoder.encode(
+      "rule_id,name,device_type,document,clause,conditions,value,value_kind,room_types,min_height_m,max_height_m,source_url,status,verification_status\n",
+    );
+    const badRowPrefix = encoder.encode("BAD_UTF8,bad");
+    const badRowSuffix = encoder.encode(
+      "name,smoke_detector,ДБН,6.5,{},9,max_grid_spacing_m,,,3.5,https://uas.gov.ua/,verified,verified\n",
+    );
+    const invalidBytes = new Uint8Array(
+      headerBytes.length + badRowPrefix.length + 1 + badRowSuffix.length,
+    );
+    invalidBytes.set(headerBytes, 0);
+    invalidBytes.set(badRowPrefix, headerBytes.length);
+    invalidBytes[headerBytes.length + badRowPrefix.length] = 0xff;
+    invalidBytes.set(
+      badRowSuffix,
+      headerBytes.length + badRowPrefix.length + 1,
+    );
+
+    const badFile = new File([invalidBytes], "bad-utf8.csv", {
+      type: "text/csv",
+    });
+
+    await expect(importRulesCsv(badFile)).rejects.toThrow(/UTF-8/i);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("decodes valid UTF-8 BOM + Cyrillic File cleanly without leading BOM", async () => {
+    vi.stubEnv("NEXT_PUBLIC_API_URL", "https://api.bim.example");
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({ total: 1, imported: 1, failed: 0, errors: [] }),
+    );
+    const encoder = new TextEncoder();
+    const bodyBytes = encoder.encode(SAMPLE_CSV);
+    const withBom = new Uint8Array(3 + bodyBytes.length);
+    withBom.set([0xef, 0xbb, 0xbf], 0);
+    withBom.set(bodyBytes, 3);
+
+    const bomFile = new File([withBom], "bom-cyrillic.csv", {
+      type: "text/csv",
+    });
+    await importRulesCsv(bomFile);
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][1].body).toBe(SAMPLE_CSV);
+  });
 });

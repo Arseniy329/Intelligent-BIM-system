@@ -261,9 +261,11 @@ describe("AdminRulesPage & RBAC (BIM-303)", () => {
               messages: ["value має бути > 0"],
             },
             {
-              row: 0,
-              rule_id: null,
-              messages: ["Відсутні колонки: clause"],
+              row: 3,
+              rule_id: "CONFLICT_V_NR",
+              messages: [
+                "конфлікт status (verified) і verification_status (needs_review)",
+              ],
             },
           ],
         }),
@@ -287,17 +289,64 @@ describe("AdminRulesPage & RBAC (BIM-303)", () => {
     );
     expect(resultBox).toHaveTextContent("Додано / оновлено: 1");
     expect(resultBox).toHaveTextContent("З помилками: 2");
+    expect(resultBox).toHaveTextContent(
+      "1 — перший запис даних після заголовка",
+    );
 
     const errorsTable = screen.getByTestId("rules-import-errors-table");
+    expect(errorsTable).toHaveTextContent("Запис даних (без заголовка)");
     expect(errorsTable).toHaveTextContent("2");
     expect(errorsTable).toHaveTextContent("BAD_VAL");
     expect(errorsTable).toHaveTextContent("value має бути > 0");
-    expect(errorsTable).toHaveTextContent("Файл (заголовок)");
-    expect(errorsTable).toHaveTextContent("Відсутні колонки: clause");
+    expect(errorsTable).toHaveTextContent("3");
+    expect(errorsTable).toHaveTextContent("CONFLICT_V_NR");
+    expect(errorsTable).toHaveTextContent(
+      "конфлікт status (verified) і verification_status (needs_review)",
+    );
 
     expect(
       await screen.findByText("Нове імпортоване правило"),
     ).toBeInTheDocument();
+  });
+
+  it("displays header-level error (row=0) with zero imported and does not refetch rules", async () => {
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse(INITIAL_RULES_RESPONSE))
+      .mockResolvedValueOnce(
+        jsonResponse({
+          total: 1,
+          imported: 0,
+          failed: 1,
+          errors: [
+            {
+              row: 0,
+              rule_id: null,
+              messages: ["Відсутні колонки: clause"],
+            },
+          ],
+        }),
+      );
+
+    renderWithProviders(<AdminRulesPage />);
+    await screen.findByText("Крок сітки димових сповіщувачів");
+
+    const fileInput = screen.getByLabelText("CSV-файл правил");
+    fireEvent.change(fileInput, {
+      target: {
+        files: [new File([SAMPLE_CSV], "missing-clause.csv", { type: "text/csv" })],
+      },
+    });
+    fireEvent.click(screen.getByTestId("import-rules-submit"));
+
+    const resultBox = await screen.findByTestId("rules-import-result");
+    expect(resultBox).toHaveTextContent("Жодного правила не імпортовано");
+    expect(resultBox).toHaveTextContent("Додано / оновлено: 0");
+    expect(resultBox).toHaveTextContent("З помилками: 1");
+
+    const errorsTable = screen.getByTestId("rules-import-errors-table");
+    expect(errorsTable).toHaveTextContent("Файл (заголовок)");
+    expect(errorsTable).toHaveTextContent("Відсутні колонки: clause");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
   it("displays real HTTP 422/400 detail message without refreshing rules", async () => {

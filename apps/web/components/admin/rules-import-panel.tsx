@@ -394,13 +394,20 @@ export function RulesImportPanel() {
             <div className="overflow-hidden rounded-[var(--bim-radius-lg)] border border-[var(--bim-color-border-default)]">
               <div className="border-b border-[var(--bim-color-border-default)] bg-[var(--bim-color-surface-subtle)] px-4 py-2.5">
                 <h3 className="text-sm font-semibold text-[var(--bim-color-text-primary)]">
-                  Помилки по рядках ({importResult.errors.length})
+                  Помилки імпорту ({importResult.errors.length})
                 </h3>
+                <p className="mt-0.5 text-xs text-[var(--bim-color-text-secondary)]">
+                  0 — помилка файлу або заголовка; 1 — перший запис даних після
+                  заголовка (багаторядкові поля в лапках рахуються як один
+                  запис).
+                </p>
               </div>
               <Table data-testid="rules-import-errors-table">
                 <TableHeader>
                   <TableRow>
-                    <TableHead className="w-32">Рядок</TableHead>
+                    <TableHead className="w-56">
+                      Запис даних (без заголовка)
+                    </TableHead>
                     <TableHead className="w-56">Код правила</TableHead>
                     <TableHead>Опис помилки</TableHead>
                   </TableRow>

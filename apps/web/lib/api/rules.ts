@@ -240,8 +240,19 @@ export async function importRulesCsv(
   fileOrCsv: File | string,
   signal?: AbortSignal,
 ): Promise<RuleImportResponse> {
-  const csvText =
-    typeof fileOrCsv === "string" ? fileOrCsv : await fileOrCsv.text();
+  let csvText: string;
+  if (typeof fileOrCsv === "string") {
+    csvText = fileOrCsv;
+  } else {
+    const buffer = await fileOrCsv.arrayBuffer();
+    try {
+      csvText = new TextDecoder("utf-8", { fatal: true }).decode(buffer);
+    } catch {
+      throw new Error(
+        "Файл має бути у кодуванні UTF-8 (виявлено некоректні байти).",
+      );
+    }
+  }
 
   const response = await apiFetch(RULES_IMPORT_API_PATH, {
     method: "POST",
