@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { AppHeader, type AppHeaderNavItem } from "@/components/app-header";
+import { AdminNavLinks } from "@/components/layout/admin-nav-links";
 import { PageContainer } from "@/components/layout/page-container";
 
 const appShellNavItems: AppHeaderNavItem[] = [
@@ -9,7 +10,7 @@ const appShellNavItems: AppHeaderNavItem[] = [
 export function AppShell({ children }: { children: ReactNode }) {
   return (
     <div className="flex min-h-screen flex-col bg-[var(--bim-color-surface-page)] text-[var(--bim-color-text-primary)]">
-      <AppHeader navItems={appShellNavItems} />
+      <AppHeader navItems={appShellNavItems} adminSlot={<AdminNavLinks />} />
       <PageContainer as="main" className="app-main flex-1 py-6 sm:py-8">
         {children}
       </PageContainer>
