@@ -125,6 +125,9 @@ def _make_gateway_server(
                     "email": user["email"],
                     "aud": "authenticated",
                     "role": "authenticated",
+                    "app_metadata": {},
+                    "user_metadata": {},
+                    "created_at": "2026-01-01T00:00:00Z",
                 },
             )
 
