@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createDrawingViewerAdapter, type DrawingViewerAdapter } from "@/lib/drawing/viewer-adapter";
 import { LOAD_PHASE_LABELS, logDrawingLoadTimings, measureDrawingLoad, type DrawingLoadTimings } from "@/lib/drawing/load-timings";
 import type { DrawingViewerProps } from "./drawing-viewer";
@@ -31,6 +31,14 @@ export default function DrawingCanvas({
   const [showRoomLabels, setShowRoomLabels] = useState(initialRoomLabelsVisible);
   const [zoomPercent, setZoomPercent] = useState(100);
   const fitWidth = useRef<number | null>(null);
+  // A camera update must not invalidate every overlay projection via new arrays.
+  const draft = editor?.draft;
+  const hidden = layers?.hiddenDeviceTypes;
+  const visibleDevices = useMemo(() => {
+    if (draft?.kind !== "device" && !hidden?.length) return devices;
+    return devices?.filter(device => (draft?.kind !== "device" || draft.id !== device.id) &&
+      !hidden?.includes(deviceLayer(device.type)));
+  }, [devices, draft, hidden]);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -130,12 +138,11 @@ export default function DrawingCanvas({
           findings={findings} rooms={rooms ?? []} devices={devices ?? []} selectedId={selectedFindingId} onSelect={onSelectFinding} blocked={editor?.blocked} />}
         {state.status === "ready" && (rooms?.length || devices?.length || zones?.length || exits?.length) ? (
           <DrawingOverlay controller={state.controller}
-            zones={zones?.filter(zone => editor?.draft?.kind !== "zone" || editor.draft.id !== zone.id)} exits={exits}
+            zones={draft?.kind === "zone" ? zones?.filter(zone => draft.id !== zone.id) : zones} exits={exits}
             rules={rules} roomTypes={roomTypes}
             selectedDeviceId={mode === "devices" ? editor?.selectedDeviceId : null}
-            rooms={rooms?.filter(room => editor?.draft?.kind !== "room" || editor.draft.id !== room.id)}
-            devices={devices?.filter(device => (editor?.draft?.kind !== "device" || editor.draft.id !== device.id) &&
-              !layers?.hiddenDeviceTypes.includes(deviceLayer(device.type)))}
+            rooms={draft?.kind === "room" ? rooms?.filter(room => draft.id !== room.id) : rooms}
+            devices={visibleDevices}
             showRooms={layers?.rooms ?? showRooms} showDevices={showDevices} showRoomLabels={layers?.labels ?? showRoomLabels}
             selectedRoomId={selectedRoomId} onSelectRoom={editor?.blocked || mode === "devices" ? undefined : onSelectRoom} onSelectDevice={editor?.blocked || mode === "rooms" ? undefined : onSelectDevice} />
         ) : null}
