@@ -423,6 +423,17 @@ describe("buildEngineeringReportData & generateReportHtml", () => {
 });
 
 describe("EngineeringReport component", () => {
+  it("counts missing data as an audit result in both the report and exported HTML", () => {
+    const data = buildEngineeringReportData({
+      drawing: sampleResult.drawing, rooms: sampleResult.rooms, devices: [],
+      placementStatus: "insufficient_data", auditStatus: "completed",
+      findings: sampleFindings.filter(f => f.severity === "insufficient_data"),
+    });
+    render(<EngineeringReport data={data} />);
+    expect(screen.getByText("Результати перевірки")).toBeVisible();
+    expect(screen.getByText(/Інформаційних: 1/)).toBeVisible();
+    expect(generateReportHtml(data)).toContain("Інформаційних: 1");
+  });
   it.each(["partial", "insufficient_data"] as const)("does not claim a clean audit for %s placement in print or HTML", placementStatus => {
     const data = buildEngineeringReportData({
       drawing: sampleResult.drawing, rooms: sampleResult.rooms, devices: sampleResult.devices,

@@ -28,14 +28,14 @@ it("resolves route params and keys the page by drawing ID", async () => {
 it("passes exact Room[]/Device[] to the existing viewer and shows counts and m²", () => {
   const html = render(<DrawingDetail id={result.drawing.id} />);
   expect(viewer.mock.calls[0][0]).toMatchObject({ rooms: result.rooms, devices: result.devices, url: result.sourceDownloadUrl });
-  expect(html).toContain("Приміщень: 3 · Сповіщувачів: 4");
+  expect(html).toContain("Приміщень: 3 · Приладів: 4");
   expect(html).toContain("20 м²");
   expect(html).toContain("Завантажити DXF результату");
 });
 it("renders empty results without confusing them with pending processing", () => {
   state.value.detail = { data: { ...result, rooms: [], devices: [] } };
   const html = render(<DrawingDetail id={result.drawing.id} />);
-  expect(html).toContain("Приміщень: 0 · Сповіщувачів: 0");
+  expect(html).toContain("Приміщень: 0 · Приладів: 0");
   expect(html).toContain("Приміщень не знайдено");
   expect(html).toContain("Сповіщувачів не знайдено");
 });
@@ -84,7 +84,7 @@ it("does not show upload-complete ready banner for pending drawings", () => {
 
 it("shows rooms without devices", () => {
   state.value.detail = { data: { ...result, devices: [] } };
-  expect(render(<DrawingDetail id={result.drawing.id} />)).toContain("Приміщень: 3 · Сповіщувачів: 0");
+  expect(render(<DrawingDetail id={result.drawing.id} />)).toContain("Приміщень: 3 · Приладів: 0");
 });
 it("shows the stored incomplete-placement report after a reload, not only right after POST /place", () => {
   // Nothing ran in this session (`place` is empty): the report comes with the GET result.
@@ -98,8 +98,20 @@ it("shows the stored incomplete-placement report after a reload, not only right 
   expect(html).toContain("Hall — Решта приміщення");
   expect(html).toContain("не віднесено до жодної зони");
   // The result itself is still shown next to the reasons.
-  expect(html).toContain("Приміщень: 3 · Сповіщувачів: 4");
+  expect(html).toContain("Приміщень: 3 · Приладів: 4");
   expect(html).toContain("Завантажити DXF результату");
+});
+it("keeps manual call points visible in totals when detector placement lacks heights", () => {
+  const devices = result.devices.filter(d => d.type === "manual_call_point");
+  state.value.detail = { data: { ...result, devices, placementReport: {
+    placementStatus: "insufficient_data", deviceCount: 0, placementIssues: [],
+  } } };
+  const html = render(<DrawingDetail id={result.drawing.id} />);
+  expect(html).not.toContain("Прилади не розміщено");
+  expect(html).toContain("Розміщення неповне");
+  expect(html).toContain("Приміщень: 3 · Приладів: 1");
+  expect(html).toContain("<strong>1</strong> прилад<");
+  expect(html).toContain("<strong>3</strong> приміщення<");
 });
 it("shows no incomplete banner for a complete stored report or a result without one", () => {
   state.value.detail = { data: { ...result, placementReport: { placementStatus: "complete", deviceCount: 4, placementIssues: [] } } };
@@ -108,7 +120,7 @@ it("shows no incomplete banner for a complete stored report or a result without 
   expect(render(<DrawingDetail id={result.drawing.id} />)).not.toContain("placement-incomplete-banner");
 });
 it("prefers the report of the POST that just ran over the stored one", () => {
-  state.value.detail = { data: { ...result, placementReport: { placementStatus: "partial", placementIssues: [{ title: "Old", reason: "stored reason" }] } } };
+  state.value.detail = { data: { ...result, devices: [], placementReport: { placementStatus: "partial", placementIssues: [{ title: "Old", reason: "stored reason" }] } } };
   state.value.place = { data: { drawingId: result.drawing.id, status: "processed", placementStatus: "insufficient_data", deviceCount: 0,
     placementIssues: [{ title: "Fresh", reason: "fresh reason" }] } };
   const html = render(<DrawingDetail id={result.drawing.id} />);
@@ -191,7 +203,7 @@ it("shows rooms immediately after synchronous processing", () => {
   state.value.detail = { data: { ...result, drawing: { ...result.drawing, status: "processing" }, devices: [], downloadUrl: null } };
   const html = render(<DrawingDetail id={result.drawing.id} />);
   expect(html).toContain("Обробку приміщень завершено");
-  expect(html).toContain("Приміщень: 3 · Сповіщувачів: 0");
+  expect(html).toContain("Приміщень: 3 · Приладів: 0");
   expect(html).toContain("Розмістити");
   expect(viewer.mock.calls[0][0].rooms).toEqual(result.rooms);
 });

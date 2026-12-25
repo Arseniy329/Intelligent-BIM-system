@@ -40,6 +40,7 @@ import type { DrawingPoint, DrawingViewportController } from "@/lib/drawing/view
 
 export type DrawingTab = "plan" | "rooms" | "rules" | "findings" | "report";
 
+const plural = new Intl.PluralRules("uk");
 const labels: Record<DrawingStatus | DrawingDetailStatus, string> = {
   pending: "Очікує завантаження", uploaded: "Готове до обробки", processing: "Обробляється",
   processed: "Оброблено", failed: "Помилка обробки", error: "Помилка обробки",
@@ -605,15 +606,15 @@ function DrawingDetailContent({
         >
           Звіт
         </button>
-        {result && !isProcessingError && <span className={workspaceStyles.tabSummary}>{mappedRooms.length} {new Intl.PluralRules("uk").select(mappedRooms.length) === "one" ? "кімната" : new Intl.PluralRules("uk").select(mappedRooms.length) === "few" ? "кімнати" : "кімнат"}</span>}
+        {result && !isProcessingError && <span className={workspaceStyles.tabSummary}>{mappedRooms.length} {plural.select(mappedRooms.length) === "one" ? "кімната" : plural.select(mappedRooms.length) === "few" ? "кімнати" : "кімнат"}</span>}
       </div>
 
       {(activeTab === "plan" || activeTab === "findings") && (
         <div className="space-y-5">
           <div className={workspaceStyles.sectionTitle}><h2>{activeTab === "findings" ? "Результати перевірки" : "План"}</h2><p>{activeTab === "findings" ? "Виберіть порушення у списку або на плані" : "Натисніть на кімнату, щоб побачити деталі"}</p></div>
           {result && !isProcessingError && <div className={workspaceStyles.summary}>
-            <span><strong>{result.rooms.length}</strong> приміщень</span>
-            <span><strong>{result.devices.filter(d => d.type === "smoke_detector" || d.type === "heat_detector").length}</strong> сповіщувачів</span>
+            <span><strong>{result.rooms.length}</strong> {["one", "few"].includes(plural.select(result.rooms.length)) ? "приміщення" : "приміщень"}</span>
+            <span><strong>{result.devices.length}</strong> {plural.select(result.devices.length) === "one" ? "прилад" : plural.select(result.devices.length) === "few" ? "прилади" : "приладів"}</span>
             <span><strong>{result.rooms.reduce((area, room) => area + room.area, 0).toLocaleString("uk-UA", { maximumFractionDigits: 1 })}</strong> м² <span>площа кімнат</span></span>
           </div>}
           {hasPlacementBlocking && (result?.rooms?.length ?? 0) > 0 && (
@@ -651,7 +652,9 @@ function DrawingDetailContent({
             >
               <p className="font-semibold">
                 {placement.placementStatus === "insufficient_data"
-                  ? "Прилади не розміщено: бракує даних."
+                  ? result?.devices.length
+                    ? "Розміщення неповне. Для решти приладів бракує даних."
+                    : "Прилади не розміщено: бракує даних."
                   : "Розміщення неповне: частину приміщень пропущено."}
               </p>
               {!!placement.placementIssues?.length && (
@@ -728,7 +731,7 @@ function DrawingDetailContent({
           </section>
           {result ? <details aria-label="Результат обробки" className={workspaceStyles.processingDetails}>
             <summary>Результат обробки</summary>
-            {isProcessingError && !result.rooms.length ? null : <p>Приміщень: {result.rooms.length} · Сповіщувачів: {result.devices.length}</p>}
+            {isProcessingError && !result.rooms.length ? null : <p>Приміщень: {result.rooms.length} · Приладів: {result.devices.length}</p>}
             {result.rooms.length ? <ul className="divide-y divide-[var(--bim-color-border-default)]">
               {result.rooms.map((room, index) => <li key={room.id} className="flex flex-wrap justify-between gap-2 py-3">
                 <span className="min-w-0 break-words">{room.name?.trim() || `Приміщення ${index + 1}`} · {getRoomTypeName(room.type, roomTypes.data) ?? "Недостатньо даних"}</span>

@@ -668,7 +668,7 @@ export function buildReportSummaryCards(
     },
     {
       id: "findings",
-      label: "Виявлені порушення",
+      label: "Результати перевірки",
       value: isFailed
         ? "Немає даних"
         : isUnavailable
@@ -686,7 +686,7 @@ export function buildReportSummaryCards(
             ? "Аудит не проводився"
             : isPending
               ? "Очікується завершення аудиту"
-              : `Критичних: ${data.summary.criticalCount} · Попереджень: ${data.summary.warningCount} · Конфліктів: ${data.summary.conflictCount}`,
+              : `Критичних: ${data.summary.criticalCount} · Попереджень: ${data.summary.warningCount} · Інформаційних: ${data.summary.infoCount} · Конфліктів: ${data.summary.conflictCount}`,
     },
     {
       id: "needs_verification",
