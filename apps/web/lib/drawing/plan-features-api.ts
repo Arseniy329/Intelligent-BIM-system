@@ -25,13 +25,17 @@ const messages: Record<string, string> = {
   "zones of one room must not overlap": "Зони одного приміщення не повинні перекриватися.",
   "room has no valid outline to place a zone in": "Спочатку виправте контур приміщення.",
 };
+export function knownZoneMessage(detail?: string) {
+  return detail && Object.values(messages).includes(detail) ? detail : undefined;
+}
+
 async function request<T>(path: string, method = "GET", body?: unknown, signal?: AbortSignal): Promise<T> {
   const response = await apiFetch(`/api/v1${path}`, { method, signal,
     ...(body === undefined ? {} : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
   });
   if (!response.ok) {
     const data = await response.json().catch(() => null);
-    const detail = typeof data?.detail === "string" ? messages[data.detail] ?? data.detail : undefined;
+    const detail = typeof data?.detail === "string" ? messages[data.detail] : undefined;
     throw new ApiHttpError(response.status, detail ?? (response.status === 422 ? "Перевірте контур і висоту зони (понад 0 і до 100 м)." : undefined));
   }
   return response.status === 204 ? undefined as T : response.json();

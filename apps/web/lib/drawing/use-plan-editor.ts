@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import type { Device, Point, Room, RoomPolygon } from "@bim/contracts";
 import { editApi, type PlanEditApi } from "./edit-api";
 import { roomAtPoint, validOutline } from "./edit-geometry";
-import { planFeaturesApi, type RoomZone } from "./plan-features-api";
+import { knownZoneMessage, planFeaturesApi, type RoomZone } from "./plan-features-api";
 import { ApiHttpError } from "@/lib/api";
 
 export type PlanDraft =
@@ -26,6 +26,14 @@ export function usePlanEditor({ drawingId, rooms, refresh, selectRoom, api = edi
   const [uncertain, setUncertain] = useState(false);
   const [deletion, setDeletion] = useState<{ kind: "room" | "device" | "zone" | "exit"; id: string } | null>(null);
   const lock = useRef(false);
+  // POST currently confirms new rooms implicitly. Retry only the PATCH if it fails.
+  const pendingRoom = useRef<string | null>(null);
+  const requireConfirmation = async () => {
+    if (!pendingRoom.current) return;
+    const saved = await api.updateRoom(pendingRoom.current, { confirmed: false });
+    if (saved.confirmed !== false) throw new Error("Unexpected room confirmation");
+    pendingRoom.current = null;
+  };
 
   useEffect(() => {
     if (!draft) return;
@@ -45,8 +53,20 @@ export function usePlanEditor({ drawingId, rooms, refresh, selectRoom, api = edi
     } catch (cause) {
       // A failed response can follow a committed write (including a DXF 502).
       // Require reconciliation before allowing another non-idempotent request.
-      setUncertain(!(cause instanceof ApiHttpError && [400, 401, 403, 404, 422].includes(cause.statusCode)));
-      setError(cause instanceof Error ? `Не вдалося завершити операцію. ${cause.message}. Оновіть дані перед наступною зміною.` : "Не вдалося завершити операцію. Оновіть дані перед наступною зміною.");
+      const status = cause instanceof ApiHttpError ? cause.statusCode : 0;
+      setUncertain(!!pendingRoom.current || ![400, 401, 403, 404, 422].includes(status));
+      if (pendingRoom.current) {
+        setDraft(null);
+        setError("Приміщення створено, але сервер автоматично його підтвердив. Оновіть дані, щоб зняти підтвердження.");
+      } else if (status === 401 || status === 403) {
+        setError("Немає доступу до редагування. Перевірте авторизацію.");
+      } else if (status === 404) {
+        setError("Об’єкт не знайдено. Перевірте актуальний план.");
+      } else if (status === 400 || status === 422) {
+        setError((cause instanceof ApiHttpError && knownZoneMessage(cause.detail)) || "Сервер відхилив зміни. Перевірте дані та координати.");
+      } else {
+        setError("Не вдалося завершити операцію. Оновіть дані перед наступною зміною.");
+      }
     } finally {
       try {
         await refresh();
@@ -62,11 +82,11 @@ export function usePlanEditor({ drawingId, rooms, refresh, selectRoom, api = edi
     if (draft || deletion || lock.current || busy || uncertain) return;
     setDraft(next); setError(null); setNotice(null); setDeletion(null);
   };
-  const cancel = () => { if (!busy) { setDraft(null); setDeletion(null); setError(null); } };
+  const cancel = () => { if (!busy && !uncertain) { setDraft(null); setDeletion(null); setError(null); } };
   const reconcile = async () => {
     if (lock.current) return;
     lock.current = true; setBusy(true);
-    try { await refresh(); setUncertain(false); setDraft(null); setDeletion(null); setError(null); }
+    try { await requireConfirmation(); await refresh(); setUncertain(false); setDraft(null); setDeletion(null); setError(null); }
     catch { setError("Оновлення не вдалося. Спробуйте ще раз."); }
     finally { lock.current = false; setBusy(false); }
   };
@@ -92,6 +112,10 @@ export function usePlanEditor({ drawingId, rooms, refresh, selectRoom, api = edi
         const saved = draft.id
           ? await api.updateRoom(draft.id, { polygon, confirmed: false })
           : await api.createRoom(drawingId, { polygon, name: draft.name.trim() });
+        if (!draft.id && saved.confirmed) {
+          pendingRoom.current = saved.id;
+          await requireConfirmation();
+        }
         selectRoom(saved.id);
       });
     } else {

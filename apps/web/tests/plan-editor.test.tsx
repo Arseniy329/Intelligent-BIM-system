@@ -49,6 +49,44 @@ function setup(refresh = vi.fn().mockResolvedValue(undefined)) {
   return { ...hook, api, refresh, selectRoom };
 }
 
+it.each([true, false])("requires explicit confirmation after POST, including PATCH failure=%s", async (fail) => {
+  const { result, api } = setup();
+  api.createRoom.mockResolvedValueOnce({ ...room, confirmed: true });
+  if (fail) api.updateRoom.mockRejectedValueOnce(new ApiHttpError(422));
+  act(() => result.current.beginRoom());
+  act(() => {
+    result.current.setName("Office");
+    room.polygon.forEach(result.current.addPoint);
+  });
+  act(() => result.current.save());
+  await waitFor(() => expect(result.current.busy).toBe(false));
+  expect(api.updateRoom).toHaveBeenCalledWith(room.id, { confirmed: false });
+  if (fail) {
+    expect(result.current.uncertain).toBe(true);
+    expect(result.current.error).toMatch(/автоматично/);
+    act(() => result.current.save());
+    await act(() => result.current.reconcile());
+    expect(api.updateRoom).toHaveBeenCalledTimes(2);
+  }
+  expect(api.createRoom).toHaveBeenCalledOnce();
+  expect(result.current.uncertain).toBe(false);
+  expect(result.current.draft).toBeNull();
+});
+
+it("keeps a rejected FACP draft retryable without showing internal diagnostics", async () => {
+  const { result, api } = setup();
+  api.createDevice.mockRejectedValueOnce(new ApiHttpError(422, "internal details"));
+  act(() => result.current.beginDevice("facp"));
+  act(() => result.current.addPoint({ x: 2, y: 3 }));
+  act(() => result.current.save());
+  await waitFor(() => expect(result.current.busy).toBe(false));
+  expect(result.current.error).toMatch(/відхилив/);
+  expect(result.current.error).not.toContain("internal");
+  act(() => result.current.save());
+  await waitFor(() => expect(result.current.selectedDeviceId).toBe("device-1"));
+  expect(api.createDevice).toHaveBeenCalledTimes(2);
+});
+
 it("validates outlines and assigns devices to concave rooms or no room", () => {
   expect(validOutline(room.polygon)).toBe(true);
   expect(validOutline([{x:0,y:0},{x:10,y:10},{x:0,y:10},{x:10,y:0}])).toBe(false);
