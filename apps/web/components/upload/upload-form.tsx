@@ -357,7 +357,8 @@ export function UploadForm() {
           // Renew write-once signed URL for the SAME pending drawing ID and storage path
           try {
             const refreshed = await refreshDrawingUploadUrl(targetDrawingId, abortController.signal);
-            targetDrawingId = refreshed.drawing.id;
+            abortController.signal.throwIfAborted();
+            if (refreshed.drawing.id !== targetDrawingId) throw new ApiHttpError(409);
             targetUploadUrl = refreshed.upload?.url ?? "";
             targetPath = refreshed.upload?.path ?? refreshed.drawing.storagePath;
             // Only treat as already accepted when the server explicitly returns no upload URL
@@ -409,6 +410,7 @@ export function UploadForm() {
             abortController.signal,
           );
 
+          abortController.signal.throwIfAborted();
           targetDrawingId = response.drawing.id;
           targetUploadUrl = response.upload?.url ?? "";
           targetPath = response.upload?.path ?? response.drawing.storagePath;
@@ -455,6 +457,7 @@ export function UploadForm() {
             file,
             signal: abortController.signal,
             onProgress: (pct, loaded, total) => {
+              if (abortController.signal.aborted || confirming) return;
               setProgress(pct);
               setLoadedBytes(loaded);
               setTotalBytes(total);

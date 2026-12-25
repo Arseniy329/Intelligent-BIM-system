@@ -72,6 +72,27 @@ it.each([
   expect(text).not.toContain("private");
 });
 
+it("ignores late create after unmount even when the transport ignores abort", async () => {
+  let resolve!: (value: unknown) => void;
+  create.mockReturnValueOnce(new Promise(done => { resolve = done; }));
+  const view = render(<UploadForm />);
+  select(123);
+  const button = submit();
+  fireEvent.click(button);
+  fireEvent.click(button);
+  expect(create).toHaveBeenCalledOnce();
+  const key = sessionStorage.key(0)!;
+  expect(key).toBeTruthy();
+  const attempt = sessionStorage.getItem(key);
+  view.unmount();
+  await act(async () => resolve({
+    drawing: { id: "stale" }, upload: { url: "/old", path: "old", expiresInSeconds: 600 },
+  }));
+  expect(sessionStorage.getItem(key)).toEqual(attempt);
+  expect(upload).not.toHaveBeenCalled();
+  expect(push).not.toHaveBeenCalled();
+});
+
 it("keeps progress indeterminate without byte events and aborts the pending PUT on unmount", async () => {
   upload.mockImplementation(() => new Promise(() => {}));
   const view = render(<UploadForm />);
