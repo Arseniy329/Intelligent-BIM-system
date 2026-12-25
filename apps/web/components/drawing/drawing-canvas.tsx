@@ -10,7 +10,7 @@ import { getRoomTypeName } from "@/lib/rooms/room-types-api";
 import { DrawingOverlay } from "./drawing-overlay";
 import { FindingsOverlay } from "./findings-overlay";
 import { DeviceLegend } from "./device-legend";
-import { DEVICE_LABELS } from "./device-symbol";
+import { deviceLayer } from "./device-symbol";
 import styles from "./drawing-viewer.module.css";
 
 type LoadState =
@@ -135,7 +135,7 @@ export default function DrawingCanvas({
             selectedDeviceId={mode === "devices" ? editor?.selectedDeviceId : null}
             rooms={rooms?.filter(room => editor?.draft?.kind !== "room" || editor.draft.id !== room.id)}
             devices={devices?.filter(device => (editor?.draft?.kind !== "device" || editor.draft.id !== device.id) &&
-              !layers?.hiddenDeviceTypes.includes(Object.hasOwn(DEVICE_LABELS, device.type) ? device.type : "unknown"))}
+              !layers?.hiddenDeviceTypes.includes(deviceLayer(device.type)))}
             showRooms={layers?.rooms ?? showRooms} showDevices={showDevices} showRoomLabels={layers?.labels ?? showRoomLabels}
             selectedRoomId={selectedRoomId} onSelectRoom={editor?.blocked || mode === "devices" ? undefined : onSelectRoom} onSelectDevice={editor?.blocked || mode === "rooms" ? undefined : onSelectDevice} />
         ) : null}
@@ -153,7 +153,7 @@ export default function DrawingCanvas({
         )}
       </div>
       </div>
-      {state.status === "ready" && <DeviceLegend devices={devices} rules={rules} />}
+      {state.status === "ready" && <DeviceLegend devices={devices} rules={rules} hidden={layers?.hiddenDeviceTypes} showDevices={showDevices} />}
       {!layers && state.status === "ready" && showRooms && !!rooms?.length && (
         <ul className={styles.roomSummary} aria-label="Назви та площі приміщень">
           {rooms.map((room) => <li key={room.id}>

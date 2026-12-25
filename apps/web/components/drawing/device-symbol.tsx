@@ -1,6 +1,25 @@
 import type { Device } from "@bim/contracts";
 import Image from "next/image";
 
+export const DEVICE_LAYERS: ReadonlyArray<readonly [Device["type"], string]> = [
+  ["smoke_detector", "Димовий"], ["heat_detector", "Тепловий"],
+  ["manual_call_point", "Ручний"], ["sounder", "Оповіщувач"], ["facp", "ПКП"],
+];
+
+export function deviceLayer(type: string) {
+  return Object.hasOwn(DEVICE_LABELS, type) ? type : "unknown";
+}
+
+export function deviceLayerRows(devices: Device[]) {
+  const counts = new Map<string, number>();
+  for (const device of devices) {
+    const key = deviceLayer(device.type);
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  const rows = counts.has("unknown") ? [...DEVICE_LAYERS, ["unknown", "Інші прилади"] as const] : DEVICE_LAYERS;
+  return rows.map(([type, label]) => ({ type, label, count: counts.get(type) ?? 0 }));
+}
+
 export const DEVICE_LABELS: Record<Device["type"], string> = {
   smoke_detector: "Димовий сповіщувач",
   heat_detector: "Тепловий сповіщувач",
