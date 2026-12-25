@@ -12,5 +12,7 @@ export default defineConfig({
   },
   test: {
     environment: "node",
+    // Concurrent jsdom startup on Windows can starve viewer and interaction tests.
+    ...(process.platform === "win32" ? { maxWorkers: 3 } : {}),
   },
 });

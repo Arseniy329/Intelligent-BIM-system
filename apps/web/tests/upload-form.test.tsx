@@ -45,6 +45,91 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
+it.each([["plan.DXF", limit - 1], ["plan.dxf", limit]])("accepts %s at %i bytes", async (name, size) => {
+  render(<UploadForm />);
+  const file = Object.defineProperty(new File(["0\nEOF"], name), "size", { value: size });
+  fireEvent.change(document.querySelector('input[type="file"]')!, { target: { files: [file] } });
+  fireEvent.click(submit());
+  await waitFor(() => expect(push).toHaveBeenCalledOnce());
+  expect(upload).toHaveBeenCalledWith(expect.objectContaining({ file }));
+});
+
+it.each([limit + 1, 62 * 1024 ** 2])("prevents all writes for %i bytes", size => {
+  render(<UploadForm />);
+  select(size);
+  expect(submit()).toBeDisabled();
+  expect(create).not.toHaveBeenCalled();
+  expect(upload).not.toHaveBeenCalled();
+});
+
+it.each([
+  [400, "не дозволив"], [408, "вчасно"], [413, "завеликий"],
+  [422, "не дозволив"], [500, "не зміг"], [501, "ще недоступна"],
+  [502, "не зміг"], [503, "не зміг"], [504, "вчасно"],
+] as const)("maps HTTP %i without disclosing details", (status, hint) => {
+  const text = drawingErrorMessage(new ApiHttpError(status, "private stack"));
+  expect(text).toContain(hint);
+  expect(text).not.toContain("private");
+});
+
+it("ignores late create after unmount even when the transport ignores abort", async () => {
+  let resolve!: (value: unknown) => void;
+  create.mockReturnValueOnce(new Promise(done => { resolve = done; }));
+  const view = render(<UploadForm />);
+  select(123);
+  const button = submit();
+  fireEvent.click(button);
+  fireEvent.click(button);
+  expect(create).toHaveBeenCalledOnce();
+  const key = sessionStorage.key(0)!;
+  expect(key).toBeTruthy();
+  const attempt = sessionStorage.getItem(key);
+  view.unmount();
+  await act(async () => resolve({
+    drawing: { id: "stale" }, upload: { url: "/old", path: "old", expiresInSeconds: 600 },
+  }));
+  expect(sessionStorage.getItem(key)).toEqual(attempt);
+  expect(upload).not.toHaveBeenCalled();
+  expect(push).not.toHaveBeenCalled();
+});
+
+it("keeps progress indeterminate without byte events and aborts the pending PUT on unmount", async () => {
+  upload.mockImplementation(() => new Promise(() => {}));
+  const view = render(<UploadForm />);
+  select(120);
+  const form = submit().closest("form")!;
+  fireEvent.submit(form);
+  fireEvent.submit(form);
+  await waitFor(() => expect(upload).toHaveBeenCalledOnce());
+  expect(screen.getByRole("progressbar")).not.toHaveAttribute("aria-valuenow");
+  view.unmount();
+  expect(upload.mock.calls[0][0].signal.aborted).toBe(true);
+  expect(push).not.toHaveBeenCalled();
+});
+
+it("reconciles a lost complete response before attempting another PUT", async () => {
+  completeUpload.mockRejectedValueOnce(new ApiHttpError(504));
+  render(<UploadForm />);
+  select(120);
+  fireEvent.click(submit());
+  fireEvent.click(await screen.findByRole("button", { name: "Спробувати знову" }));
+  await waitFor(() => expect(push).toHaveBeenCalledOnce());
+  expect(completeUpload).toHaveBeenCalledTimes(2);
+  expect(upload).toHaveBeenCalledOnce();
+  expect(create).toHaveBeenCalledOnce();
+});
+
+it("waits for confirmation after a successful PUT even with 100% transfer", async () => {
+  upload.mockImplementation(({ onProgress }) => onProgress(100, 120, 120));
+  completeUpload.mockReturnValue(new Promise(() => {}));
+  render(<UploadForm />);
+  select(120);
+  fireEvent.click(submit());
+  expect(await screen.findByText("Підтверджуємо завантаження…")).toBeVisible();
+  expect(screen.getByRole("progressbar")).not.toHaveAttribute("aria-valuenow");
+  expect(push).not.toHaveBeenCalled();
+});
+
 it("rejects oversized files before creating a record and clears a previous valid selection on drop", () => {
   render(<UploadForm />);
   select(limit + 1);
@@ -209,6 +294,20 @@ it("handles Supabase Storage HTTP 400 with body statusCode 409 (Duplicate) via c
   expect(completeUpload).toHaveBeenCalledWith("example", 120, expect.any(AbortSignal));
 });
 
+it.each(["pending", "wrong-id", "conflict"])("does not replay an accepted PUT on ambiguous completion: %s", async outcome => {
+  if (outcome === "conflict") completeUpload.mockRejectedValue(new ApiHttpError(409, "Uploaded file size mismatch"));
+  else completeUpload.mockResolvedValue(outcome === "pending"
+    ? { id: "example", status: "pending" } : { id: "another", status: "uploaded" });
+  render(<UploadForm />);
+  select(120);
+  fireEvent.click(submit());
+  fireEvent.click(await screen.findByRole("button", { name: "Спробувати знову" }));
+  await screen.findByRole("button", { name: "Спробувати знову" });
+  expect(push).not.toHaveBeenCalled();
+  expect(upload).toHaveBeenCalledOnce();
+  expect(completeUpload).toHaveBeenCalledTimes(2);
+});
+
 it("handles already-accepted replay (upload: null) without re-uploading bytes", async () => {
   create.mockResolvedValueOnce({
     drawing: { id: "example", status: "uploaded", storagePath: "u/a/plan.dxf" },
@@ -286,6 +385,7 @@ it("supports New Web + real Old API (status='uploaded' + signed URL -> 2xx PUT -
   render(<UploadForm />);
   select(120);
   fireEvent.click(submit());
-  expect(await screen.findByText(/Не вдалося створити запис креслення/)).toBeVisible();
+  expect(await screen.findByText(/Не вдалося підтвердити завантаження/)).toBeVisible();
+  expect(screen.queryByText(/Не вдалося створити запис креслення/)).toBeNull();
   expect(push).not.toHaveBeenCalled();
 });

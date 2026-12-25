@@ -184,17 +184,17 @@ describe("RoomsTable zone ceiling heights (BIM-185)", () => {
     });
   });
 
-  it("shows inline validation and does not save invalid or negative heights", () => {
+  it.each(["-1", "0", "100.01"])("rejects zone height %s outside (0, 100]", (value) => {
     renderWithClient(
       <RoomsTable rooms={[roomWithZones]} roomTypes={DEFAULT_ROOM_TYPES} />
     );
 
     const rightInput = screen.getByLabelText("Висота зони Права у Офіс 101");
-    fireEvent.change(rightInput, { target: { value: "-1" } });
+    fireEvent.change(rightInput, { target: { value } });
     fireEvent.blur(rightInput);
 
     expect(
-      screen.getByText("Вкажіть висоту числом, більшим за 0.")
+      screen.getByText("Вкажіть висоту числом, більшим за 0 і не більшим за 100 м.")
     ).toBeInTheDocument();
     expect(updateZoneMock).not.toHaveBeenCalled();
   });

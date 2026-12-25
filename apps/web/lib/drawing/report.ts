@@ -8,8 +8,8 @@ import type {
   RoomType,
 } from "@bim/contracts";
 import type { Rule } from "@/lib/api/rules";
-import type { DrawingDetail } from "@/lib/drawing/drawing-api";
-import { conflictUnit, displayValue, object } from "@/lib/drawing/findings";
+import type { DrawingDetail, PlacementStatus } from "@/lib/drawing/drawing-api";
+import { conflictSourceLink, conflictUnit, displayValue, object } from "@/lib/drawing/findings";
 import { DEMO_DRAWING_IDS } from "@/lib/drawing/demo-api";
 import { DEFAULT_ROOM_TYPES, getRoomTypeName } from "@/lib/rooms/room-types-api";
 
@@ -82,6 +82,7 @@ export interface ReportRoomRow {
 }
 
 export interface ReportConflictSource {
+  link: string | null;
   id: string;
   document: string | null;
   clause: string | null;
@@ -133,6 +134,7 @@ export interface EngineeringReportData {
     needsVerificationCount: number;
   };
   placementWarnings: string[];
+  coverageNotice: string | null;
 }
 
 export type ReportDrawingInput =
@@ -155,6 +157,7 @@ export interface BuildReportInput {
   rules?: readonly Rule[];
   roomTypes?: readonly RoomType[];
   placementWarnings?: readonly string[];
+  placementStatus?: PlacementStatus;
   generatedAt?: Date;
   auditStatus?: ReportAuditStatus;
   auditError?: string | null;
@@ -351,6 +354,7 @@ function findMatchingRule(
 
 function parseConflictSources(
   finding: Finding,
+  rules: readonly Rule[],
 ): { sources: ReportConflictSource[]; incomplete: boolean } {
   const record = finding as unknown as Record<string, unknown>;
   const details =
@@ -382,6 +386,7 @@ function parseConflictSources(
       item.maxProtectedAreaM2 ?? item.max_protected_area_m2,
     );
     sources.push({
+      link: conflictSourceLink(item, rules),
       id:
         displayValue(item.id) ??
         displayValue(item.ruleId) ??
@@ -418,6 +423,7 @@ export function buildEngineeringReportData({
   rules = [],
   roomTypes = DEFAULT_ROOM_TYPES,
   placementWarnings = [],
+  placementStatus,
   generatedAt = new Date(),
   auditStatus,
   auditError = null,
@@ -505,7 +511,7 @@ export function buildEngineeringReportData({
     const isNeedsVerification = verificationStatus === "needs_verification";
 
     const { sources: conflictSources, incomplete: conflictIncomplete } =
-      parseConflictSources(finding);
+      parseConflictSources(finding, rules);
     const isConflict =
       finding.severity === "rule_conflict" || conflictSources.length >= 2;
 
@@ -577,6 +583,11 @@ export function buildEngineeringReportData({
       dateStyle: "long",
       timeStyle: "short",
     }).format(generatedAt),
+    coverageNotice: effectiveAuditStatus !== "completed" ? null
+      : !rooms.length ? "Немає приміщень для перевірки."
+      : placementStatus && placementStatus !== "complete"
+        ? "Розміщення неповне. Результати перевірки не охоплюють усе креслення."
+        : null,
     auditStatus: effectiveAuditStatus,
     auditError: effectiveAuditError,
     totalAreaM2,
@@ -660,7 +671,7 @@ export function buildReportSummaryCards(
     },
     {
       id: "findings",
-      label: "Виявлені порушення",
+      label: "Результати перевірки",
       value: isFailed
         ? "Немає даних"
         : isUnavailable
@@ -669,7 +680,7 @@ export function buildReportSummaryCards(
             ? "Деморежим"
             : isPending
               ? "Очікується"
-              : String(data.summary.findingCount),
+              : data.coverageNotice && !data.findings.length ? "Немає даних" : String(data.summary.findingCount),
       sub: isFailed
         ? "Аудит не виконано — неповний звіт"
         : isUnavailable
@@ -678,7 +689,7 @@ export function buildReportSummaryCards(
             ? "Аудит не проводився"
             : isPending
               ? "Очікується завершення аудиту"
-              : `Критичних: ${data.summary.criticalCount} · Попереджень: ${data.summary.warningCount} · Конфліктів: ${data.summary.conflictCount}`,
+              : `Критичних: ${data.summary.criticalCount} · Попереджень: ${data.summary.warningCount} · Інформаційних: ${data.summary.infoCount} · Конфліктів: ${data.summary.conflictCount}`,
     },
     {
       id: "needs_verification",
@@ -795,7 +806,9 @@ export function generateReportHtml(data: EngineeringReportData): string {
       <strong>Очікується завершення аудиту</strong>
       <p>Перевірку відповідності нормативним вимогам ще не завершено. Дані про порушення можуть бути неповними.</p>
     </div>`
-            : "";
+            : data.coverageNotice
+              ? `<p class="audit-banner audit-banner-pending">${escapeHtml(data.coverageNotice)}</p>`
+              : "";
 
   const summaryCardsHtml = summaryCards
     .map(
@@ -830,7 +843,7 @@ export function generateReportHtml(data: EngineeringReportData): string {
           <p>Результати перевірки з’являться після завершення обробки.</p>
         </div>`
             : data.findings.length === 0
-              ? `<p class="empty-box">Порушень відповідності нормативним вимогам не виявлено.</p>`
+              ? data.coverageNotice ? "" : `<p class="empty-box">Порушень відповідності нормативним вимогам не виявлено.</p>`
               : data.findings
           .map((item) => {
             const clauseText = item.isNeedsVerification
@@ -865,6 +878,7 @@ export function generateReportHtml(data: EngineeringReportData): string {
                         return `<div class="conflict-source">
                           <div class="conflict-source-top">
                             <strong>${escapeHtml(source.document ?? "Документ не вказано")}</strong>
+                            ${source.link ? `<a href="${escapeHtml(source.link)}" target="_blank" rel="noreferrer">Відкрити джерело</a>` : ""}
                             ${statusBadge}
                           </div>
                           <p>Пункт норми: <strong>${escapeHtml(sourceClause)}</strong></p>

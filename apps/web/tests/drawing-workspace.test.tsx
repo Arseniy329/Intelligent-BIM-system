@@ -35,7 +35,7 @@ it("toggles a device type and room mode without reloading the file or resetting 
   expect(screen.getByRole("button", { name: /^Димовий сповіщувач/ })).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Збільшити масштаб" }));
   expect(screen.getByLabelText("Масштаб")).toHaveTextContent("125%");
-  fireEvent.click(screen.getByRole("checkbox", { name: /Сповіщувачі/ }));
+  fireEvent.click(screen.getByRole("checkbox", { name: /Димовий/ }));
   expect(screen.queryByRole("button", { name: /^Димовий сповіщувач/ })).not.toBeInTheDocument();
   expect(screen.getByRole("button", { name: /^Тепловий сповіщувач/ })).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Прилади" }));
@@ -47,6 +47,36 @@ it("toggles a device type and room mode without reloading the file or resetting 
   act(() => view.unmount());
   expect(listeners.size).toBe(0);
   expect(adapter.dispose).toHaveBeenCalledOnce();
+});
+
+it("keeps the selected device when toggling every layer, including unknown types", async () => {
+  const seed = DEMO_RESULT.devices[0];
+  const types = ["smoke_detector", "heat_detector", "manual_call_point", "sounder", "facp", "custom"];
+  const devices = types.map(type => ({ ...seed, id: type, type: type as typeof seed.type }));
+  function Plan() {
+    const [layers, setLayers] = useState(INITIAL_PLAN_LAYERS);
+    return <>
+      <DrawingCanvas url="sample.dxf" onRetry={() => {}} devices={devices} layers={layers}
+        mode="devices" editor={{ selectedDeviceId: "facp" } as import("@/lib/drawing/use-plan-editor").PlanEditor} />
+      <PlanLayersPanel devices={devices} rooms={[]} value={layers} onChange={setLayers} />
+    </>;
+  }
+  render(<Plan />);
+  const legend = await screen.findByLabelText("Легенда приладів");
+  const labels = ["Димовий", "Тепловий", "Ручний", "Оповіщувач", "ПКП", "Інші прилади"];
+  for (const [index, type] of types.entries()) {
+    const toggle = screen.getByRole("checkbox", { name: new RegExp(labels[index]) });
+    const marker = () => document.querySelector(`[data-device-id="${type}"]`);
+    expect(marker()).toBeInTheDocument();
+    fireEvent.click(toggle);
+    expect(marker()).toBeNull();
+    expect(legend).toHaveTextContent("1 (приховано)");
+    expect(document.querySelectorAll("[data-device-id]")).toHaveLength(5);
+    fireEvent.click(toggle);
+    expect(legend).not.toHaveTextContent("приховано");
+    expect(document.querySelector('[data-device-id="facp"]')).toHaveAttribute("data-selected", "true");
+  }
+  expect(adapter.load).toHaveBeenCalledOnce();
 });
 
 it("keeps zoom percent accurate when parent re-renders with a new onReady callback", async () => {

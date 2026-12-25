@@ -126,8 +126,8 @@ export function drawingErrorMessage(error: unknown): string {
     if (error.statusCode === 404) return "Креслення або задачу обробки не знайдено.";
     if (error.statusCode === 409) return "Обробку вже запущено. Оновіть стан креслення.";
     if (error.statusCode === 400 || error.statusCode === 422) return "Сервер не дозволив обробку або розміщення. Перевірте контури, типи, висоти та підтвердження приміщень.";
-    if (error.statusCode >= 500) return "Сервер не зміг виконати запит. Оновіть стан креслення або спробуйте пізніше.";
     if (error.statusCode === 501) return "Обробка ще недоступна. Спробуйте пізніше.";
+    if (error.statusCode >= 500) return "Сервер не зміг виконати запит. Оновіть стан креслення або спробуйте пізніше.";
   }
   if (error instanceof ApiConfigurationError) return "З’єднання з API не налаштовано.";
   if (error instanceof DrawingFileError) return error.message;

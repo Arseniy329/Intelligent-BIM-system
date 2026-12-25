@@ -40,6 +40,7 @@ import type { DrawingPoint, DrawingViewportController } from "@/lib/drawing/view
 
 export type DrawingTab = "plan" | "rooms" | "rules" | "findings" | "report";
 
+const plural = new Intl.PluralRules("uk");
 const labels: Record<DrawingStatus | DrawingDetailStatus, string> = {
   pending: "Очікує завантаження", uploaded: "Готове до обробки", processing: "Обробляється",
   processed: "Оброблено", failed: "Помилка обробки", error: "Помилка обробки",
@@ -131,7 +132,8 @@ function DrawingDetailContent({
   });
   const editor = usePlanEditor({ drawingId: id, rooms: loadedResult?.rooms ?? [], devices: loadedResult?.devices ?? [], selectRoom: setSelectedRoomId,
     refresh: async () => {
-      const updated = await state.detail.refetch({ cancelRefetch: false });
+      // A GET started before this mutation may still contain the previous geometry.
+      const updated = await state.detail.refetch({ cancelRefetch: true });
       if (updated.isError) throw updated.error;
       if (!demo) await queryClient.fetchQuery(featureOptions(updated.dataUpdatedAt));
     },
@@ -154,10 +156,28 @@ function DrawingDetailContent({
     const target = findingTarget(finding, loadedResult?.rooms ?? [], loadedResult?.devices ?? []);
     setFocusRequest(target ? { point: target.point } : null);
   };
+  const cancelReprocess = useRef<HTMLButtonElement | null>(null);
+  const processTrigger = useRef<HTMLButtonElement | null>(null);
+  const drawingHeading = useRef<HTMLHeadingElement | null>(null);
+  const recoveryAction = useRef<HTMLButtonElement | null>(null);
+  const wasProcessing = useRef(false);
+  useEffect(() => {
+    if (wasProcessing.current && !state.busy && !state.detail.isFetching) {
+      if (document.activeElement === document.body) {
+        const trigger = processTrigger.current;
+        const fallback = trigger?.isConnected && !trigger.disabled ? trigger : drawingHeading.current;
+        (recoveryAction.current ?? fallback)?.focus();
+      }
+      wasProcessing.current = false;
+    }
+  }, [state.busy, state.detail.isFetching, state.process.isPending, state.process.error, state.process.isSuccess]);
   const [confirmReprocess, setConfirmReprocess] = useState(false);
   const navigateTab = (tab: DrawingTab) => {
     if (!editor.blocked) setActiveTab(tab);
   };
+  useEffect(() => {
+    if (confirmReprocess) cancelReprocess.current?.focus();
+  }, [confirmReprocess]);
   const refreshFileLock = useRef(false);
   const refreshFile = async () => {
     if (refreshFileLock.current || editor.blocked || state.busy) return;
@@ -224,6 +244,7 @@ function DrawingDetailContent({
           devices: snapshot.devices,
           findings: reportFindings,
           rules: reportRules,
+          placementStatus: (placementReport(state.place.data) ?? placementReport(snapshot))?.placementStatus,
           placementWarnings: placementReport(snapshot)?.warnings ?? [],
           auditStatus,
           auditError,
@@ -287,10 +308,14 @@ function DrawingDetailContent({
   const reprocessing = !!result?.rooms.length || metadata.status === "processed";
   const readyToProcess = metadata.status === "uploaded" && !isProcessingError;
   const processDisabled = state.busy || editor.blocked || state.detail.isFetching;
-  const requestProcessing = () => {
-    if (processDisabled) return;
+  const requestProcessing = (event: React.MouseEvent<HTMLButtonElement>) => {
+    if (processDisabled || confirmReprocess) return;
+    processTrigger.current = event.currentTarget;
     if (reprocessing) setConfirmReprocess(true);
-    else state.start();
+    else {
+      wasProcessing.current = true;
+      state.start();
+    }
   };
   // Some API versions mark a room verified merely because it contains a device.
   const occupiedRooms = new Set<string>();
@@ -340,7 +365,7 @@ function DrawingDetailContent({
       <div className={workspaceStyles.heading} data-print-hide="true">
         <div className="min-w-0 space-y-2">
           <p className={workspaceStyles.eyebrow}>КРЕСЛЕННЯ</p>
-          <h1 className="break-all text-2xl font-semibold">{metadata.originalFileName.replace(/\.dxf$/i, "")}</h1>
+          <h1 tabIndex={-1} ref={drawingHeading} className="break-all text-2xl font-semibold">{metadata.originalFileName.replace(/\.dxf$/i, "")}</h1>
           <p className={workspaceStyles.fileName}>{metadata.originalFileName}</p>
         </div>
         <div className={workspaceStyles.headingActions}>
@@ -373,10 +398,10 @@ function DrawingDetailContent({
         <Link className={button} href="/upload" aria-disabled={editor.blocked || undefined}
           onClick={event => { if (editor.blocked) event.preventDefault(); }}>Замінити файл</Link>
         <details className={workspaceStyles.operations}><summary aria-label="Дії з кресленням">⋯</summary><div className="flex flex-wrap gap-2">
-          <p role="status">Статус: {state.process.isPending ? "Пошук приміщень…" : state.place.isPending ? "Розміщення приладів…" : metadata.status === "processing" && result ? "Обробку приміщень завершено" : labels[metadata.status]}</p>
+          <p role="status">Статус: {state.process.isPending ? "Обробка DXF…" : state.place.isPending ? "Розміщення приладів…" : metadata.status === "processing" && result ? "Обробку приміщень завершено" : labels[metadata.status]}</p>
           <p className="text-sm text-[var(--bim-color-text-secondary)]">Одиниці: {!units || units === "from_file" ? "очікується визначення з файла" : units === "mm" ? "міліметри" : "метри"}</p>
           {!readyToProcess && <button className={primaryButton} onClick={requestProcessing} disabled={processDisabled || metadata.status === "pending"}>
-            {state.process.isPending ? "Пошук приміщень…" : state.busy ? "Обробка…" : reprocessing ? "Обробити повторно" : "Обробити"}
+            {state.process.isPending ? "Обробка DXF…" : state.busy ? "Обробка…" : reprocessing ? "Обробити повторно" : "Обробити"}
           </button>}
           {api.placeDrawing && (
             <button
@@ -418,19 +443,23 @@ function DrawingDetailContent({
         <p>Зміни приладів збережено, але DXF ще не оновлено. Відновіть експорт без повторного додавання приладів.</p>
         <button className={button} disabled={editor.blocked || state.busy} onClick={editor.regenerate}>Відновити DXF</button>
       </div>}
-      {confirmReprocess && <div role="group" aria-label="Повторна обробка" className="space-y-3 rounded-lg border p-3">
+      {confirmReprocess && <div data-print-hide="true" role="group" aria-label="Повторна обробка" className="space-y-3 rounded-lg border p-3">
         <p>Повторна обробка перезапише приміщення цього креслення. Продовжити?</p>
         <button className={button} disabled={state.busy || editor.blocked || state.detail.isFetching} onClick={() => {
           if (state.busy || editor.blocked || state.detail.isFetching) return;
+          wasProcessing.current = true;
           setConfirmReprocess(false); state.start();
         }}>Підтвердити повторну обробку</button>{" "}
-        <button className={button} onClick={() => setConfirmReprocess(false)}>Скасувати</button>
+        <button className={button} ref={cancelReprocess} onClick={() => {
+          setConfirmReprocess(false);
+          processTrigger.current?.focus();
+        }}>Скасувати</button>
       </div>}
       {processingNow ? (
-        <div role="status" className="flex items-start gap-3 rounded-xl border border-blue-200 bg-blue-50 p-4 text-sm text-blue-950">
+        <div role="status" data-print-hide="true" className="flex items-start gap-3 rounded-[var(--bim-radius-lg)] border border-[var(--bim-color-border-default)] bg-[var(--bim-color-brand-primary-subtle)] p-4 text-sm text-[var(--bim-color-text-primary)]">
           <Loader2 className="mt-0.5 size-5 shrink-0 motion-safe:animate-spin" aria-hidden="true" />
           <div>
-            <p className="font-semibold">{state.currentJob?.status === "queued" ? "Креслення в черзі" : "Обробляємо DXF і шукаємо приміщення"}</p>
+            <p className="font-semibold">{state.currentJob?.status === "queued" ? "Креслення в черзі" : "Обробляємо DXF"}</p>
             <p className="mt-1">Для великих файлів це може тривати до 5 хвилин.</p>
           </div>
         </div>
@@ -468,11 +497,11 @@ function DrawingDetailContent({
           </div>
         </div>
       )}
-      {error && <p role="alert" className={errorMessage}>{drawingErrorMessage(error)}</p>}
+      {error && !(isProcessingError && state.process.error) && <p role="alert" data-print-hide="true" className={errorMessage}>{drawingErrorMessage(error)}</p>}
       {isProcessingError && (
-        <div role="alert" data-slot="processing-error-banner" className={cn(processingNow ? "text-sm" : errorMessage, "space-y-3")}>
+        <div role={processingNow ? "status" : "alert"} data-print-hide="true" data-slot="processing-error-banner" className={cn(processingNow ? "text-sm" : errorMessage, "space-y-3")}>
           {!processingNow && <div className="space-y-1">
-            <p className="font-medium">{processingFailureMessage}</p>
+            <p className="font-medium">{state.process.error ? drawingErrorMessage(state.process.error) : processingFailureMessage}</p>
             <p className="text-xs">
               Ви можете повторити обробку поточного файла або завантажити оновлений DXF через «Замінити файл».
             </p>
@@ -481,6 +510,7 @@ function DrawingDetailContent({
             <button
               type="button"
               className={primaryButton}
+              ref={recoveryAction}
               disabled={processDisabled}
               onClick={requestProcessing}
             >
@@ -577,15 +607,15 @@ function DrawingDetailContent({
         >
           Звіт
         </button>
-        {result && <span className={workspaceStyles.tabSummary}>{mappedRooms.length} {new Intl.PluralRules("uk").select(mappedRooms.length) === "one" ? "кімната" : new Intl.PluralRules("uk").select(mappedRooms.length) === "few" ? "кімнати" : "кімнат"}</span>}
+        {result && !isProcessingError && <span className={workspaceStyles.tabSummary}>{mappedRooms.length} {plural.select(mappedRooms.length) === "one" ? "кімната" : plural.select(mappedRooms.length) === "few" ? "кімнати" : "кімнат"}</span>}
       </div>
 
       {(activeTab === "plan" || activeTab === "findings") && (
         <div className="space-y-5">
           <div className={workspaceStyles.sectionTitle}><h2>{activeTab === "findings" ? "Результати перевірки" : "План"}</h2><p>{activeTab === "findings" ? "Виберіть порушення у списку або на плані" : "Натисніть на кімнату, щоб побачити деталі"}</p></div>
-          {result && <div className={workspaceStyles.summary}>
-            <span><strong>{result.rooms.length}</strong> приміщень</span>
-            <span><strong>{result.devices.filter(d => d.type === "smoke_detector" || d.type === "heat_detector").length}</strong> сповіщувачів</span>
+          {result && !isProcessingError && <div className={workspaceStyles.summary}>
+            <span><strong>{result.rooms.length}</strong> {["one", "few"].includes(plural.select(result.rooms.length)) ? "приміщення" : "приміщень"}</span>
+            <span><strong>{result.devices.length}</strong> {plural.select(result.devices.length) === "one" ? "прилад" : plural.select(result.devices.length) === "few" ? "прилади" : "приладів"}</span>
             <span><strong>{result.rooms.reduce((area, room) => area + room.area, 0).toLocaleString("uk-UA", { maximumFractionDigits: 1 })}</strong> м² <span>площа кімнат</span></span>
           </div>}
           {hasPlacementBlocking && (result?.rooms?.length ?? 0) > 0 && (
@@ -615,7 +645,7 @@ function DrawingDetailContent({
               </button>
             </div>
           )}
-          {placement?.placementStatus && placement.placementStatus !== "complete" && (
+          {!isProcessingError && placement?.placementStatus && placement.placementStatus !== "complete" && (
             <div
               role="alert"
               data-slot="placement-incomplete-banner"
@@ -623,7 +653,9 @@ function DrawingDetailContent({
             >
               <p className="font-semibold">
                 {placement.placementStatus === "insufficient_data"
-                  ? "Прилади не розміщено: бракує даних."
+                  ? result?.devices.length
+                    ? "Розміщення неповне. Для решти приладів бракує даних."
+                    : "Прилади не розміщено: бракує даних."
                   : "Розміщення неповне: частину приміщень пропущено."}
               </p>
               {!!placement.placementIssues?.length && (
@@ -680,8 +712,8 @@ function DrawingDetailContent({
               {activeTab === "findings" ? <FindingsPanel findings={currentFindings} rooms={result?.rooms ?? []} devices={result?.devices ?? []}
                 selectedId={effectiveFindingId} markerActivation={markerActivation} onSelect={selectFinding} loading={findingsSuspended || findingsApplicable && (findings.isPending || findings.isFetching)}
                 processingFailed={!processingNow && (isProcessingError || !!state.process.error)} emptyResult={emptyRooms}
-                error={findings.error} checked={metadata.status === "processed" && !!result?.rooms.length} retry={() => void findings.refetch()}
-                blocked={editor.blocked} rules={rules.isError || rules.isFetching ? undefined : rules.data} rulesLoading={rules.isFetching} rulesError={rules.isError} retryRules={() => void rules.refetch()} /> : <>
+                error={findings.error} incomplete={!!placement?.placementStatus && placement.placementStatus !== "complete"} checked={metadata.status === "processed" && !!result?.rooms.length} retry={() => void findings.refetch()}
+                blocked={editor.blocked} roomTypes={roomTypes.data} rules={rules.isError || rules.isFetching ? undefined : rules.data} rulesLoading={rules.isFetching} rulesError={rules.isError} retryRules={() => void rules.refetch()} /> : <>
               {result && !demo ? <PlanEditorPanel processingFailed={isProcessingError} roomTypes={roomTypes.data} rulesLoading={rules.isFetching} rulesError={rules.isError} rules={rules.isError ? undefined : rules.data} mode={mode} onTable={() => navigateTab("rooms")} editor={editor} rooms={result.rooms} devices={result.devices} selectedRoomId={selectedRoomId}
                 selectRoom={setSelectedRoomId} devicesEditable={metadata.status === "processed"} disabled={state.busy || updateRoomMutation.isPending || state.detail.isFetching} />
                 : <section className={workspaceStyles.detailsCard}><h3>Деталі приміщення</h3><div>
@@ -700,15 +732,15 @@ function DrawingDetailContent({
           </section>
           {result ? <details aria-label="Результат обробки" className={workspaceStyles.processingDetails}>
             <summary>Результат обробки</summary>
-            <p>Приміщень: {result.rooms.length} · Сповіщувачів: {result.devices.length}</p>
+            {isProcessingError && !result.rooms.length ? null : <p>Приміщень: {result.rooms.length} · Приладів: {result.devices.length}</p>}
             {result.rooms.length ? <ul className="divide-y divide-[var(--bim-color-border-default)]">
               {result.rooms.map((room, index) => <li key={room.id} className="flex flex-wrap justify-between gap-2 py-3">
                 <span className="min-w-0 break-words">{room.name?.trim() || `Приміщення ${index + 1}`} · {getRoomTypeName(room.type, roomTypes.data) ?? "Недостатньо даних"}</span>
                 <span>{room.area.toLocaleString("uk-UA", { maximumFractionDigits: 2 })} м²</span>
               </li>)}
             </ul> : <p>{isProcessingError ? "Не вдалося отримати приміщення." : "Приміщень не знайдено."}</p>}
-            {!result.devices.length && <p>Сповіщувачів не знайдено.</p>}
-          </details> : <EmptyState title={metadata.status === "processed" ? "Результат ще недоступний" : "Результату обробки ще немає"}
+            {!isProcessingError && !result.devices.length && <p>Сповіщувачів не знайдено.</p>}
+          </details> : isProcessingError ? null : <EmptyState title={metadata.status === "processed" ? "Результат ще недоступний" : "Результату обробки ще немає"}
             description={metadata.status === "processed" ? "Сервер повернув лише відомості про креслення. Приміщення, сповіщувачі та DXF результату поки недоступні." : "Після обробки тут з’являться приміщення, їхні площі та кількість сповіщувачів."} />}
         </div>
       )}
@@ -944,6 +976,7 @@ function DrawingDetailContent({
             onRetryFindings={() => void findings.refetch()}
             rules={rules.isError ? [] : rules.data ?? []}
             placementWarnings={stepWarnings}
+            placementStatus={placement?.placementStatus}
           />
         );
       })()}
@@ -965,6 +998,7 @@ function DrawingReportTab({
   onRetryFindings,
   rules,
   placementWarnings,
+  placementStatus,
 }: {
   id: string;
   demo: boolean;
@@ -978,6 +1012,7 @@ function DrawingReportTab({
   onRetryFindings: () => void;
   rules: Rule[];
   placementWarnings: string[];
+  placementStatus?: import("@/lib/drawing/drawing-api").PlacementStatus;
 }) {
   const roomTypes = useRoomTypes();
   const [htmlSaved, setHtmlSaved] = useState(false);
@@ -993,10 +1028,11 @@ function DrawingReportTab({
         rules,
         roomTypes: roomTypes.data,
         placementWarnings,
+        placementStatus,
         auditStatus,
         auditError,
       }),
-    [metadata, result, findings, rules, roomTypes.data, placementWarnings, auditStatus, auditError],
+    [metadata, result, findings, rules, roomTypes.data, placementWarnings, placementStatus, auditStatus, auditError],
   );
 
   if (!result && auditStatus !== "failed") {

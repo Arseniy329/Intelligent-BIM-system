@@ -1,23 +1,18 @@
 import Image from "next/image";
 import type { Device } from "@bim/contracts";
-import { DeviceSymbol } from "./device-symbol";
+import { deviceLayerRows, DeviceSymbol } from "./device-symbol";
 import type { Rule } from "@/lib/api/rules";
 import { deviceRuleState } from "@/lib/drawing/device-rule-status";
 import styles from "./drawing-viewer.module.css";
 
-const labels: Record<Device["type"], string> = {
-  smoke_detector: "Димовий",
-  heat_detector: "Тепловий",
-  manual_call_point: "Ручний",
-  sounder: "Оповіщувач",
-  // Попередня назва для ПКП (не перевірено за ДСТУ; очікує BIM-107 / BIM-88).
-  facp: "ПКП (попередньо)",
-};
-export function DeviceLegend({ devices = [], rules = [] }: { devices?: Device[]; rules?: Rule[] }) {
+export function DeviceLegend({ devices = [], rules = [], hidden = [], showDevices = true }: {
+  devices?: Device[]; rules?: Rule[]; hidden?: string[]; showDevices?: boolean;
+}) {
   const states = devices.map(device => deviceRuleState(device, rules));
   return <aside aria-label="Легенда приладів" className={styles.deviceLegend}>
-    <ul>{Object.entries(labels).map(([type, label]) => <li key={type}>
-      <span className={styles.legendSymbol}><DeviceSymbol type={type} /></span><span>{label} · {devices.filter(device => device.type === type).length}</span>
+    <ul>{deviceLayerRows(devices).map(({ type, label, count }) => <li key={type}>
+      <span className={styles.legendSymbol}><DeviceSymbol type={type} /></span><span>{type === "facp" ? "ПКП (попередньо)" : label} · {count}
+        {(!showDevices || hidden.includes(type)) && " (приховано)"}</span>
     </li>)}</ul>
     <ul aria-label="Стани приміщень">{[["room-default", "Без перевірки"], ["room-confirmed", "Підтверджено"], ["room-review", "Потребує перевірки"]].map(([asset, label]) => <li key={asset}>
       <Image src={`/design/bim-107/${asset}.svg`} width={20} height={20} alt="" unoptimized />{label}

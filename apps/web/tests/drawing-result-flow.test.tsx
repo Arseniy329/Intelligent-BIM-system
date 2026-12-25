@@ -72,11 +72,11 @@ it("runs GET → process → GET rooms → place → GET devices without reloadi
   expect(calls).toEqual([`GET /api/v1/drawings/${id}`]);
   const canvas = screen.getByTestId("viewer");
   fireEvent.click(screen.getByRole("button", { name: "Обробити" }));
-  await screen.findByText("Приміщень: 1 · Сповіщувачів: 0");
+  await screen.findByText("Приміщень: 1 · Приладів: 0");
   expect(viewer.mock.lastCall?.[0]).toMatchObject({ rooms: rooms.rooms, devices: [], url: source });
   await waitFor(() => expect(screen.getByRole("button", { name: "Розмістити" })).toBeEnabled());
   fireEvent.click(screen.getByRole("button", { name: "Розмістити" }));
-  await screen.findByText("Приміщень: 1 · Сповіщувачів: 2");
+  await screen.findByText("Приміщень: 1 · Приладів: 2");
   expect(viewer.mock.lastCall?.[0]).toMatchObject({ rooms: result.rooms, devices: result.devices, url: source });
   expect(screen.getByTestId("viewer")).toBe(canvas);
   await waitFor(() => expect(calls).toEqual([
@@ -95,7 +95,7 @@ it("runs GET → process → GET rooms → place → GET devices without reloadi
 it("reopens results without POST and requires confirmation before replacing rooms", async () => {
   current = result;
   mount();
-  await screen.findByText("Приміщень: 1 · Сповіщувачів: 2");
+  await screen.findByText("Приміщень: 1 · Приладів: 2");
   expect(calls.every(call => call.startsWith("GET"))).toBe(true);
   fireEvent.click(screen.getByRole("button", { name: "Обробити повторно" }));
   expect(screen.getByText(/перезапише приміщення/)).toBeInTheDocument();
@@ -103,7 +103,7 @@ it("reopens results without POST and requires confirmation before replacing room
   await waitFor(() => expect(calls).toEqual([`GET /api/v1/drawings/${id}`, "GET /api/v1/room-types", `GET /api/v1/drawings/${id}/findings`]));
   fireEvent.click(screen.getByRole("button", { name: "Обробити повторно" }));
   fireEvent.click(screen.getByRole("button", { name: "Підтвердити повторну обробку" }));
-  await screen.findByText("Приміщень: 1 · Сповіщувачів: 0");
+  await screen.findByText("Приміщень: 1 · Приладів: 0");
   expect(screen.getByRole("button", { name: "Завантажити DXF результату" })).toBeDisabled();
 });
 
@@ -111,11 +111,11 @@ it.each([400, 422, 500])("handles placement HTTP %s without leaking details or f
   current = rooms;
   placeFailure = status;
   mount();
-  await screen.findByText("Приміщень: 1 · Сповіщувачів: 0");
+  await screen.findByText("Приміщень: 1 · Приладів: 0");
   fireEvent.click(screen.getByRole("button", { name: "Розмістити" }));
   await screen.findByRole("alert");
   expect(document.body.textContent).not.toMatch(/SQL|secret|private/);
-  expect(screen.getByText("Приміщень: 1 · Сповіщувачів: 0")).toBeInTheDocument();
+  expect(screen.getByText("Приміщень: 1 · Приладів: 0")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Завантажити DXF результату" })).toBeDisabled();
   expect(calls.filter(call => call.startsWith("POST"))).toHaveLength(1);
 });
@@ -133,7 +133,7 @@ it("blocks duplicate process clicks and simultaneous placement", async () => {
   expect(screen.getByRole("button", { name: "Розмістити" })).toBeDisabled();
   current = rooms;
   await act(async () => { finish(Response.json({ drawing_id: id, status: "processing" })); });
-  await screen.findByText("Приміщень: 1 · Сповіщувачів: 0");
+  await screen.findByText("Приміщень: 1 · Приладів: 0");
   await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(4));
 });
 
@@ -260,8 +260,33 @@ it("DR-05: shows explicit «Повторити обробку» and «Замін
     resolveSecondRetry(Response.json({ drawing_id: id, status: "processing" }));
   });
 
-  await screen.findByText("Приміщень: 1 · Сповіщувачів: 0");
+  await screen.findByText("Приміщень: 1 · Приладів: 0");
   expect(screen.queryByRole("button", { name: "Повторити обробку" })).not.toBeInTheDocument();
+});
+
+it("reconciles a 504 through GET and restores the recovery action without another POST", async () => {
+  current = { ...rooms, rooms: [], drawing: { ...rooms.drawing, status: "error", errorMessage: "TimeoutError" } };
+  let posts = 0;
+  fetchMock.mockImplementation(async (input: URL | string, init?: RequestInit) => {
+    if (init?.method === "POST") {
+      posts++;
+      return Response.json({ detail: "private exception" }, { status: 504 });
+    }
+    const path = new URL(String(input)).pathname;
+    calls.push(path);
+    return Response.json(path.endsWith(id) ? current : []);
+  });
+  mount();
+  const retry = await screen.findByRole("button", { name: "Повторити обробку" });
+  fireEvent.click(retry);
+  await screen.findByText(/Сервер не відповів вчасно/);
+  await waitFor(() => expect(retry).toBeEnabled());
+  expect(retry).toHaveFocus();
+  expect(screen.queryByText(/Час обробки вичерпано/)).toBeNull();
+  expect(screen.queryByText(/Приміщень: 0/)).toBeNull();
+  expect(posts).toBe(1);
+  expect(calls.filter(path => path.endsWith(id)).length).toBeGreaterThan(1);
+  expect(screen.queryByText(/private exception/)).toBeNull();
 });
 
 it("DR-05 regression: requires reprocessing confirmation when failed drawing has saved rooms", async () => {
@@ -276,7 +301,7 @@ it("DR-05 regression: requires reprocessing confirmation when failed drawing has
   mount();
 
   const retryButton = await screen.findByRole("button", { name: "Повторити обробку" });
-  expect(screen.getByText("Приміщень: 1 · Сповіщувачів: 0")).toBeInTheDocument();
+  expect(screen.getByText("Приміщень: 1 · Приладів: 0")).toBeInTheDocument();
 
   // Clicking «Повторити обробку» must open the confirmation dialog without sending POST /process
   fireEvent.click(retryButton);
@@ -284,8 +309,10 @@ it("DR-05 regression: requires reprocessing confirmation when failed drawing has
   expect(screen.getByText(/Повторна обробка перезапише приміщення/)).toBeInTheDocument();
   expect(calls.filter((c) => c.startsWith("POST"))).toHaveLength(0);
 
+  expect(screen.getByRole("button", { name: "Скасувати" })).toHaveFocus();
   // Cancelling must send zero POST /process requests
   fireEvent.click(screen.getByRole("button", { name: "Скасувати" }));
+  expect(retryButton).toHaveFocus();
   expect(screen.queryByRole("group", { name: "Повторна обробка" })).not.toBeInTheDocument();
   expect(calls.filter((c) => c.startsWith("POST"))).toHaveLength(0);
 

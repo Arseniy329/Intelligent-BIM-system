@@ -5,7 +5,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Finding } from "@bim/contracts";
 import { FindingsPanel, type FindingsPanelProps } from "@/components/drawing/findings-panel";
 import { FindingsOverlay } from "@/components/drawing/findings-overlay";
-import { fetchFindings, findingTarget, FINDING_LABELS } from "@/lib/drawing/findings";
+import { fetchFindings, findingTarget, roomBadgeGroups, FINDING_LABELS } from "@/lib/drawing/findings";
+import { badgeObstacle, estimateViolationGroupSize } from "@/lib/drawing/marker-layout";
 import { DEMO_RESULT } from "@/lib/drawing/demo-drawing";
 import { apiFetch, ApiHttpError } from "@/lib/api";
 import type { DrawingViewportController } from "@/lib/drawing/viewer-adapter";
@@ -13,6 +14,17 @@ import type { DrawingViewportController } from "@/lib/drawing/viewer-adapter";
 vi.mock("@/lib/api", async importOriginal => ({ ...await importOriginal<typeof import("@/lib/api")>(), apiFetch: vi.fn() }));
 const base: Finding = { id: "f1", drawingId: "drawing", roomId: DEMO_RESULT.rooms[0].id, deviceId: null, ruleId: "database-id", severity: "critical", message: "Завеликий крок сповіщувачів", document: "ДБН (тест)", clause: "1.2", ruleStatus: "verified" };
 const room = DEMO_RESULT.rooms[0];
+it.each([
+  ["top-left", 80, 90], ["top-right", 120, 90], ["bottom-left", 80, 110], ["bottom-right", 120, 110],
+] as const)("moves the obstacle with the %s badge when a room snaps to a device", (corner, x, y) => {
+  const size = { width: 40, height: 20 };
+  expect(badgeObstacle({ x: 100, y: 100, corner, anchor: "device-nearby" }, size)).toEqual({ ...size, x, y });
+});
+it("reserves one label obstacle for the room badge strip, excluding devices and global conflicts", () => {
+  const group = roomBadgeGroups([base, { ...base, id: "second" }, { ...base, deviceId: "manual" },
+    { ...base, roomId: null }], [room]);
+  expect(group).toEqual([{ point: findingTarget(base, [room], [])?.point, groupSize: estimateViolationGroupSize([1, 2]) }]);
+});
 const defaults: FindingsPanelProps = { findings: [base], rooms: DEMO_RESULT.rooms, devices: DEMO_RESULT.devices, selectedId: null, onSelect: vi.fn(), checked: true, retry: vi.fn() };
 afterEach(() => { cleanup(); vi.clearAllMocks(); vi.unstubAllGlobals(); });
 
@@ -56,25 +68,37 @@ describe("findings panel", () => {
   });
   it.each(["verified", "needs_review", "unknown"])("maps rule database ID and %s status", status => {
     render(<FindingsPanel {...defaults} findings={[{ ...base, ruleStatus: status === "unknown" ? null : status as Finding["ruleStatus"] }]}
-      rules={[{ id: "database-id", rule: "Умова для офісу", value: "6 м", document: "ДБН (тест)", clause: "1.2", status }]} />);
+      rules={[{ id: "database-id", rule: "Умова для офісу", room_type: "office", value: "6 м", document: "ДБН (тест)", clause: "1.2", status }]} />);
     fireEvent.click(screen.getByRole("button", { name: "ДБН (тест) · 1.2" }));
     const details = screen.getByRole("region", { name: "Картка правила" });
+    expect(within(details).getByText("Офіс, кабінет")).toBeVisible();
     expect(within(details).getByText("6 м")).toBeVisible();
     expect(within(details).getAllByText("Умова для офісу")).toHaveLength(2);
     expect(within(details).getByText(status === "verified" ? "Перевірено" : status === "needs_review" ? "Треба перевірити" : /Статус правила невідомий/)).toBeVisible();
   });
   it("shows both conflict documents, clauses, zero/nonzero values and units", () => {
-    render(<FindingsPanel {...defaults} findings={[{ ...base, severity: "rule_conflict", conflictDetails: { valueKind: "max_grid_spacing_m", rules: [
+    render(<FindingsPanel {...defaults} rules={["b", "a"].map(id => ({
+      id, rule: id, document: id, value: id, clause: id, status: "verified", link: "https://example.org/" + id,
+    }))} findings={[{ ...base, severity: "rule_conflict", conflictDetails: { valueKind: "max_grid_spacing_m", rules: [
       { id: "a", document: "ДБН (тест)", clause: "1", value: 0, verificationStatus: "verified" },
       { id: "b", document: "ДСТУ (тест)", clause: "2", value: 7.5, verificationStatus: "needs_review" },
     ] } }]} />);
     const card = screen.getByRole("region", { name: "Конфлікт нормативних вимог" });
+    expect(within(card).getAllByRole("link").map(a => a.getAttribute("href"))).toEqual(["https://example.org/a", "https://example.org/b"]);
     for (const text of ["ДБН (тест)", "ДСТУ (тест)", "Пункт: 1", "Пункт: 2", "Значення: 0 м", "Значення: 7.5 м", "Потрібне рішення інженера"]) expect(within(card).getByText(text)).toBeVisible();
   });
   it.each([null, {}, { rules: [null, { document: "ДБН (тест)" }] }])("reports incomplete conflicts truthfully", conflictDetails => {
     render(<FindingsPanel {...defaults} findings={[{ ...base, severity: "rule_conflict", conflictDetails }]} />);
     expect(screen.getByText("Недостатньо даних для повного порівняння вимог.")).toBeVisible();
   });
+  it("retains partial results without declaring compliance when the list is empty", () => {
+    const view = render(<FindingsPanel {...defaults} incomplete findings={[]} />);
+    expect(screen.queryByText("Порушень не знайдено")).toBeNull();
+    expect(screen.getByText(/Розміщення неповне/)).toBeVisible();
+    view.rerender(<FindingsPanel {...defaults} incomplete />);
+    expect(screen.getByRole("list", { name: "Список порушень" })).toBeVisible();
+  });
+
   it("distinguishes loading, unchecked, empty and errors; supports retry", () => {
     const view = render(<FindingsPanel {...defaults} findings={[]} loading />);
     expect(screen.queryByText("Порушень не знайдено")).not.toBeInTheDocument();

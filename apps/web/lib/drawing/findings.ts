@@ -1,6 +1,22 @@
 import type { Device, Finding, Room } from "@bim/contracts";
+import type { Rule } from "@/lib/api/rules";
 import { apiFetch, ApiHttpError } from "@/lib/api";
+import { estimateViolationGroupSize } from "./marker-layout";
 import { isFinitePoint } from "./overlay-geometry";
+
+export function conflictSourceLink(source: Record<string, unknown>, rules: readonly Rule[]): string | null {
+  const id = displayValue(source.id);
+  const code = displayValue(source.ruleId ?? source.rule_id);
+  const rule = id ? rules.find(item => item.id === id)
+    : code ? rules.find(item => item.ruleId === code || item.id === code) : undefined;
+  if (!rule?.link) return null;
+  try {
+    const url = new URL(rule.link);
+    return ["https:", "http:"].includes(url.protocol) && !url.username && !url.password ? url.href : null;
+  } catch {
+    return null;
+  }
+}
 
 export const FINDING_LABELS: Record<Finding["severity"], string> = {
   critical: "Критичне", warning: "Попередження",
@@ -21,6 +37,23 @@ export async function fetchFindings(id: string, signal?: AbortSignal): Promise<F
 }
 
 /** Real device coordinates take priority; otherwise choose an interior room scanline. */
+// Cache world anchors separately from the camera-dependent label layout.
+export function roomBadgeGroups(findings: readonly Finding[], rooms: readonly Room[]) {
+  const indices = new Map<string, number[]>();
+  findings.forEach(({ roomId, deviceId }, index) => {
+    if (!roomId || deviceId) return;
+    const group = indices.get(roomId) ?? [];
+    group.push(index + 1);
+    indices.set(roomId, group);
+  });
+  return rooms.flatMap(room => {
+    const group = indices.get(room.id);
+    if (!group) return [];
+    const target = findingTarget(findings[group[0] - 1], [room], []);
+    return target ? [{ point: target.point, groupSize: estimateViolationGroupSize(group) }] : [];
+  });
+}
+
 export function findingTarget(finding: Finding, rooms: readonly Room[], devices: readonly Device[]) {
   const device = devices.find(item => item.id === finding.deviceId);
   if (device && isFinitePoint(device.position)) return { point: device.position, device };

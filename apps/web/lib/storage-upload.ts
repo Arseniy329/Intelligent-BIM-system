@@ -116,9 +116,14 @@ export function uploadFileToSignedUrl({
     }
 
     if (xhr.upload && onProgress) {
+      let lastLoaded = 0;
+      let lastPercent = 0;
       xhr.upload.addEventListener("progress", (event) => {
         if (event.lengthComputable && event.total > 0) {
           const percent = Math.min(99, Math.floor((event.loaded / event.total) * 100));
+          if (event.loaded < lastLoaded || percent < lastPercent || signal?.aborted) return;
+          lastLoaded = event.loaded;
+          lastPercent = percent;
           onProgress(percent, event.loaded, event.total);
         }
       });

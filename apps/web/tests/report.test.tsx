@@ -266,6 +266,19 @@ afterEach(() => {
 });
 
 describe("buildEngineeringReportData & generateReportHtml", () => {
+  it("links each conflict source by its own catalog ID and drops unsafe URLs", () => {
+    const html = (link: string) => generateReportHtml(buildEngineeringReportData({
+      drawing: sampleResult.drawing, rooms: sampleResult.rooms, devices: sampleResult.devices,
+      findings: sampleFindings, rules: [
+        { ...sampleRules[0], id: "r-dbn", link },
+        { ...sampleRules[0], id: "r-dstu", link: "https://example.org/dstu" },
+      ],
+    }));
+    expect(html("https://example.org/dbn?a=1&b=2")).toContain('href="https://example.org/dbn?a=1&amp;b=2"');
+    expect(html("javascript:alert(1)")).toContain('href="https://example.org/dstu"');
+    expect(html("javascript:alert(1)")).not.toContain("javascript:");
+    expect(html("https://user@example.org/")).not.toContain("user@");
+  });
   it("computes per-room device counts by type, unassigned devices, and totals (AC 4-6)", () => {
     const data = buildEngineeringReportData({
       drawing: sampleResult.drawing,
@@ -423,6 +436,29 @@ describe("buildEngineeringReportData & generateReportHtml", () => {
 });
 
 describe("EngineeringReport component", () => {
+  it("counts missing data as an audit result in both the report and exported HTML", () => {
+    const data = buildEngineeringReportData({
+      drawing: sampleResult.drawing, rooms: sampleResult.rooms, devices: [],
+      placementStatus: "insufficient_data", auditStatus: "completed",
+      findings: sampleFindings.filter(f => f.severity === "insufficient_data"),
+    });
+    render(<EngineeringReport data={data} />);
+    expect(screen.getByText("Результати перевірки")).toBeVisible();
+    expect(screen.getByText(/Інформаційних: 1/)).toBeVisible();
+    expect(generateReportHtml(data)).toContain("Інформаційних: 1");
+  });
+  it.each(["partial", "insufficient_data"] as const)("does not claim a clean audit for %s placement in print or HTML", placementStatus => {
+    const data = buildEngineeringReportData({
+      drawing: sampleResult.drawing, rooms: sampleResult.rooms, devices: sampleResult.devices,
+      placementStatus, findings: [], auditStatus: "completed",
+    });
+    render(<EngineeringReport data={data} />);
+    expect(screen.getByText(/Розміщення неповне/).closest("[data-print-hide]")).toBeNull();
+    expect(screen.queryByText(/Порушень відповідності нормативним вимогам не виявлено/)).toBeNull();
+    const html = generateReportHtml(data);
+    expect(html).toContain("Розміщення неповне");
+    expect(html).not.toContain("вимогам не виявлено");
+  });
   it("renders rooms table, per-type counts, violations, needs_verification, and norm conflicts (AC 4-15)", () => {
     const data = buildEngineeringReportData({
       drawing: sampleResult.drawing,

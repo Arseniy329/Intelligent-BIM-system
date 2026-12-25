@@ -134,7 +134,7 @@ it("keeps process, place, saved result and export available from the drawing rou
 
   fireEvent.click(processButton);
 
-  await screen.findByText("Приміщень: 1 · Сповіщувачів: 0");
+  await screen.findByText("Приміщень: 1 · Приладів: 0");
   expect(viewer.mock.lastCall?.[0]).toMatchObject({
     rooms: rooms.rooms,
     devices: [],
@@ -145,7 +145,7 @@ it("keeps process, place, saved result and export available from the drawing rou
   await waitFor(() => expect(placeButton).toBeEnabled());
   fireEvent.click(placeButton);
 
-  await screen.findByText("Приміщень: 1 · Сповіщувачів: 2");
+  await screen.findByText("Приміщень: 1 · Приладів: 2");
   expect(viewer.mock.lastCall?.[0]).toMatchObject({
     rooms: result.rooms,
     devices: result.devices,

@@ -85,7 +85,8 @@ class _FakeStorageBucket:
 def _parse_dxf_inserts_by_layer(
     dxf_bytes: bytes,
 ) -> dict[str, list[tuple[float, float]]]:
-    doc = ezdxf.read(io.StringIO(dxf_bytes.decode("utf-8")))
+    # Match text-mode readfile on both Windows CRLF and Unix LF exports.
+    doc = ezdxf.read(io.StringIO(dxf_bytes.decode("utf-8"), newline=None))
     by_layer: dict[str, list[tuple[float, float]]] = {}
     for entity in doc.modelspace().query("INSERT"):
         layer = str(entity.dxf.layer)
