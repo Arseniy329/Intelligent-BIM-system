@@ -273,6 +273,20 @@ it("handles Supabase Storage HTTP 400 with body statusCode 409 (Duplicate) via c
   expect(completeUpload).toHaveBeenCalledWith("example", 120, expect.any(AbortSignal));
 });
 
+it.each(["pending", "wrong-id", "conflict"])("does not replay an accepted PUT on ambiguous completion: %s", async outcome => {
+  if (outcome === "conflict") completeUpload.mockRejectedValue(new ApiHttpError(409, "Uploaded file size mismatch"));
+  else completeUpload.mockResolvedValue(outcome === "pending"
+    ? { id: "example", status: "pending" } : { id: "another", status: "uploaded" });
+  render(<UploadForm />);
+  select(120);
+  fireEvent.click(submit());
+  fireEvent.click(await screen.findByRole("button", { name: "Спробувати знову" }));
+  await screen.findByRole("button", { name: "Спробувати знову" });
+  expect(push).not.toHaveBeenCalled();
+  expect(upload).toHaveBeenCalledOnce();
+  expect(completeUpload).toHaveBeenCalledTimes(2);
+});
+
 it("handles already-accepted replay (upload: null) without re-uploading bytes", async () => {
   create.mockResolvedValueOnce({
     drawing: { id: "example", status: "uploaded", storagePath: "u/a/plan.dxf" },
@@ -350,6 +364,7 @@ it("supports New Web + real Old API (status='uploaded' + signed URL -> 2xx PUT -
   render(<UploadForm />);
   select(120);
   fireEvent.click(submit());
-  expect(await screen.findByText(/Не вдалося створити запис креслення/)).toBeVisible();
+  expect(await screen.findByText(/Не вдалося підтвердити завантаження/)).toBeVisible();
+  expect(screen.queryByText(/Не вдалося створити запис креслення/)).toBeNull();
   expect(push).not.toHaveBeenCalled();
 });

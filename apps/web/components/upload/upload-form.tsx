@@ -42,6 +42,7 @@ type CachedDrawingUpload = {
   expiresAt: number;
   needsUrlRefresh?: boolean;
   putUncertain?: boolean;
+  putAccepted?: boolean;
 };
 
 type PersistedUploadAttempt = {
@@ -132,7 +133,6 @@ function validateDxfFile(file: File): string | null {
 
 export function UploadForm() {
   const router = useRouter();
-
 
   const [file, setFile] = useState<File | null>(null);
   const [units, setUnits] = useState<RequestedDrawingUnits>("mm");
@@ -288,10 +288,15 @@ export function UploadForm() {
       router.push(`/drawings/${drawingId}`);
     };
 
+    let confirming = false;
     const verifyUpload = async (drawingId: string) => {
       abortController.signal.throwIfAborted();
       setStep("confirming");
-      await completeDrawingUpload(drawingId, file.size, abortController.signal);
+      confirming = true;
+      const confirmed = await completeDrawingUpload(drawingId, file.size, abortController.signal);
+      if (confirmed.id !== drawingId || !["uploaded", "processing", "processed"].includes(confirmed.status)) {
+        throw new ApiHttpError(409);
+      }
     };
 
     try {
@@ -310,7 +315,7 @@ export function UploadForm() {
 
       // If a previous PUT failed uncertainly (network/timeout), check if bytes
       // already landed in Storage before re-uploading or issuing a new URL.
-      if (targetDrawingId && activeCache?.putUncertain) {
+      if (targetDrawingId && (activeCache?.putUncertain || activeCache?.putAccepted)) {
         try {
           await verifyUpload(targetDrawingId);
           finishSuccess(targetDrawingId);
@@ -319,8 +324,11 @@ export function UploadForm() {
           if (verifyErr instanceof DOMException && verifyErr.name === "AbortError") {
             throw verifyErr;
           }
+          // Never rewrite an immutable object after Storage accepted the bytes.
+          if (activeCache.putAccepted) throw verifyErr;
           if (
-            !(verifyErr instanceof ApiHttpError && verifyErr.statusCode === 409) &&
+            !(verifyErr instanceof ApiHttpError && verifyErr.statusCode === 409 &&
+              verifyErr.detail === "Uploaded file not found in storage") &&
             !isLegacyMissingEndpoint(verifyErr)
           ) {
             throw verifyErr;
@@ -337,6 +345,7 @@ export function UploadForm() {
         (activeCache?.expiresAt ?? 0) > now + 60_000;
 
       if (!hasValidSignedUrl) {
+        confirming = false;
         setStep("creating");
         setProgress(0);
         setLoadedBytes(0);
@@ -435,6 +444,7 @@ export function UploadForm() {
       let putConfirmedByStorage = false;
       if (!alreadyUploaded) {
         abortController.signal.throwIfAborted();
+        confirming = false;
         setStep("uploading");
         setProgress(0);
         setLoadedBytes(0);
@@ -452,9 +462,10 @@ export function UploadForm() {
           });
           putConfirmedByStorage = true;
           // If the acknowledgement is lost, retry verification before another PUT.
-          if (activeCache) setCachedUpload({ ...activeCache, putUncertain: true });
+          if (activeCache) setCachedUpload({ ...activeCache, putAccepted: true });
         } catch (uploadErr: unknown) {
           if (uploadErr instanceof StorageUploadError && uploadErr.isDuplicate) {
+            if (activeCache) setCachedUpload({ ...activeCache, putAccepted: true });
             // Immutable storage path already holds bytes (Supabase may return HTTP 400 with
             // JSON statusCode "409" / error "Duplicate", or HTTP 409). Verify via complete-upload
             // instead of overwriting the accepted original.
@@ -497,12 +508,13 @@ export function UploadForm() {
         if (err instanceof StorageUploadError && activeCache) {
           setCachedUpload({ ...activeCache, putUncertain: true });
         }
-        message = uploadTimeout;
+        message = confirming ? "Час очікування підтвердження вичерпано. Спробуйте ще раз." : uploadTimeout;
       } else if (err instanceof ApiHttpError) {
         if (err.statusCode === 401) message = "Сеанс завершився. Увійдіть знову.";
         else if (err.statusCode === 403) message = "Немає доступу до завантаження креслень. Зверніться до адміністратора.";
         else if (err.statusCode === 409) message = "Файл не підтверджено у сховищі. Повторіть завантаження.";
         else if (err.statusCode === 422) message = "Перевірте назву DXF-файлу та одиниці вимірювання.";
+        else if (confirming) message = "Не вдалося підтвердити завантаження. Спробуйте ще раз.";
         else message = "Не вдалося створити запис креслення. Спробуйте ще раз пізніше.";
       } else if (err instanceof StorageUploadError) {
         if (err.isAuthExpired) {
