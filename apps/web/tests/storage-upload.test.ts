@@ -26,6 +26,22 @@ class MockXHR {
   }
 }
 
+it("ignores unknown totals and regressing byte events within one PUT", async () => {
+  const xhr = new MockXHR();
+  MockXHR.nextStatus = 200;
+  vi.stubGlobal("XMLHttpRequest", class { constructor() { return xhr; } });
+  const onProgress = vi.fn();
+  const done = uploadFileToSignedUrl({
+    url: "https://storage.example/upload/signed", file: new File(["1234567890"], "a.dxf"), onProgress,
+  });
+  const progress = xhr.upload.addEventListener.mock.calls[0][1];
+  progress({ lengthComputable: false, loaded: 1, total: 0 });
+  for (const loaded of [5, 3, 10]) progress({ lengthComputable: true, loaded, total: 10 });
+  expect(onProgress.mock.calls).toEqual([[50, 5, 10], [99, 10, 10]]);
+  await done;
+  expect(onProgress).toHaveBeenLastCalledWith(100, 10, 10);
+});
+
 afterEach(() => {
   vi.unstubAllGlobals();
 });

@@ -45,6 +45,70 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
+it.each([["plan.DXF", limit - 1], ["plan.dxf", limit]])("accepts %s at %i bytes", async (name, size) => {
+  render(<UploadForm />);
+  const file = Object.defineProperty(new File(["0\nEOF"], name), "size", { value: size });
+  fireEvent.change(document.querySelector('input[type="file"]')!, { target: { files: [file] } });
+  fireEvent.click(submit());
+  await waitFor(() => expect(push).toHaveBeenCalledOnce());
+  expect(upload).toHaveBeenCalledWith(expect.objectContaining({ file }));
+});
+
+it.each([limit + 1, 62 * 1024 ** 2])("prevents all writes for %i bytes", size => {
+  render(<UploadForm />);
+  select(size);
+  expect(submit()).toBeDisabled();
+  expect(create).not.toHaveBeenCalled();
+  expect(upload).not.toHaveBeenCalled();
+});
+
+it.each([
+  [400, "не дозволив"], [408, "вчасно"], [413, "завеликий"],
+  [422, "не дозволив"], [500, "не зміг"], [501, "ще недоступна"],
+  [502, "не зміг"], [503, "не зміг"], [504, "вчасно"],
+] as const)("maps HTTP %i without disclosing details", (status, hint) => {
+  const text = drawingErrorMessage(new ApiHttpError(status, "private stack"));
+  expect(text).toContain(hint);
+  expect(text).not.toContain("private");
+});
+
+it("keeps progress indeterminate without byte events and aborts the pending PUT on unmount", async () => {
+  upload.mockImplementation(() => new Promise(() => {}));
+  const view = render(<UploadForm />);
+  select(120);
+  const form = submit().closest("form")!;
+  fireEvent.submit(form);
+  fireEvent.submit(form);
+  await waitFor(() => expect(upload).toHaveBeenCalledOnce());
+  expect(screen.getByRole("progressbar")).not.toHaveAttribute("aria-valuenow");
+  view.unmount();
+  expect(upload.mock.calls[0][0].signal.aborted).toBe(true);
+  expect(push).not.toHaveBeenCalled();
+});
+
+it("reconciles a lost complete response before attempting another PUT", async () => {
+  completeUpload.mockRejectedValueOnce(new ApiHttpError(504));
+  render(<UploadForm />);
+  select(120);
+  fireEvent.click(submit());
+  fireEvent.click(await screen.findByRole("button", { name: "Спробувати знову" }));
+  await waitFor(() => expect(push).toHaveBeenCalledOnce());
+  expect(completeUpload).toHaveBeenCalledTimes(2);
+  expect(upload).toHaveBeenCalledOnce();
+  expect(create).toHaveBeenCalledOnce();
+});
+
+it("waits for confirmation after a successful PUT even with 100% transfer", async () => {
+  upload.mockImplementation(({ onProgress }) => onProgress(100, 120, 120));
+  completeUpload.mockReturnValue(new Promise(() => {}));
+  render(<UploadForm />);
+  select(120);
+  fireEvent.click(submit());
+  expect(await screen.findByText("Підтверджуємо завантаження…")).toBeVisible();
+  expect(screen.getByRole("progressbar")).not.toHaveAttribute("aria-valuenow");
+  expect(push).not.toHaveBeenCalled();
+});
+
 it("rejects oversized files before creating a record and clears a previous valid selection on drop", () => {
   render(<UploadForm />);
   select(limit + 1);
