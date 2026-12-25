@@ -132,7 +132,8 @@ function DrawingDetailContent({
   });
   const editor = usePlanEditor({ drawingId: id, rooms: loadedResult?.rooms ?? [], devices: loadedResult?.devices ?? [], selectRoom: setSelectedRoomId,
     refresh: async () => {
-      const updated = await state.detail.refetch({ cancelRefetch: false });
+      // A GET started before this mutation may still contain the previous geometry.
+      const updated = await state.detail.refetch({ cancelRefetch: true });
       if (updated.isError) throw updated.error;
       if (!demo) await queryClient.fetchQuery(featureOptions(updated.dataUpdatedAt));
     },
@@ -712,7 +713,7 @@ function DrawingDetailContent({
                 selectedId={effectiveFindingId} markerActivation={markerActivation} onSelect={selectFinding} loading={findingsSuspended || findingsApplicable && (findings.isPending || findings.isFetching)}
                 processingFailed={!processingNow && (isProcessingError || !!state.process.error)} emptyResult={emptyRooms}
                 error={findings.error} incomplete={!!placement?.placementStatus && placement.placementStatus !== "complete"} checked={metadata.status === "processed" && !!result?.rooms.length} retry={() => void findings.refetch()}
-                blocked={editor.blocked} rules={rules.isError || rules.isFetching ? undefined : rules.data} rulesLoading={rules.isFetching} rulesError={rules.isError} retryRules={() => void rules.refetch()} /> : <>
+                blocked={editor.blocked} roomTypes={roomTypes.data} rules={rules.isError || rules.isFetching ? undefined : rules.data} rulesLoading={rules.isFetching} rulesError={rules.isError} retryRules={() => void rules.refetch()} /> : <>
               {result && !demo ? <PlanEditorPanel processingFailed={isProcessingError} roomTypes={roomTypes.data} rulesLoading={rules.isFetching} rulesError={rules.isError} rules={rules.isError ? undefined : rules.data} mode={mode} onTable={() => navigateTab("rooms")} editor={editor} rooms={result.rooms} devices={result.devices} selectedRoomId={selectedRoomId}
                 selectRoom={setSelectedRoomId} devicesEditable={metadata.status === "processed"} disabled={state.busy || updateRoomMutation.isPending || state.detail.isFetching} />
                 : <section className={workspaceStyles.detailsCard}><h3>Деталі приміщення</h3><div>

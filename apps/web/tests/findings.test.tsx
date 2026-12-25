@@ -68,19 +68,23 @@ describe("findings panel", () => {
   });
   it.each(["verified", "needs_review", "unknown"])("maps rule database ID and %s status", status => {
     render(<FindingsPanel {...defaults} findings={[{ ...base, ruleStatus: status === "unknown" ? null : status as Finding["ruleStatus"] }]}
-      rules={[{ id: "database-id", rule: "Умова для офісу", value: "6 м", document: "ДБН (тест)", clause: "1.2", status }]} />);
+      rules={[{ id: "database-id", rule: "Умова для офісу", room_type: "office", value: "6 м", document: "ДБН (тест)", clause: "1.2", status }]} />);
     fireEvent.click(screen.getByRole("button", { name: "ДБН (тест) · 1.2" }));
     const details = screen.getByRole("region", { name: "Картка правила" });
+    expect(within(details).getByText("Офіс, кабінет")).toBeVisible();
     expect(within(details).getByText("6 м")).toBeVisible();
     expect(within(details).getAllByText("Умова для офісу")).toHaveLength(2);
     expect(within(details).getByText(status === "verified" ? "Перевірено" : status === "needs_review" ? "Треба перевірити" : /Статус правила невідомий/)).toBeVisible();
   });
   it("shows both conflict documents, clauses, zero/nonzero values and units", () => {
-    render(<FindingsPanel {...defaults} findings={[{ ...base, severity: "rule_conflict", conflictDetails: { valueKind: "max_grid_spacing_m", rules: [
+    render(<FindingsPanel {...defaults} rules={["b", "a"].map(id => ({
+      id, rule: id, document: id, value: id, clause: id, status: "verified", link: "https://example.org/" + id,
+    }))} findings={[{ ...base, severity: "rule_conflict", conflictDetails: { valueKind: "max_grid_spacing_m", rules: [
       { id: "a", document: "ДБН (тест)", clause: "1", value: 0, verificationStatus: "verified" },
       { id: "b", document: "ДСТУ (тест)", clause: "2", value: 7.5, verificationStatus: "needs_review" },
     ] } }]} />);
     const card = screen.getByRole("region", { name: "Конфлікт нормативних вимог" });
+    expect(within(card).getAllByRole("link").map(a => a.getAttribute("href"))).toEqual(["https://example.org/a", "https://example.org/b"]);
     for (const text of ["ДБН (тест)", "ДСТУ (тест)", "Пункт: 1", "Пункт: 2", "Значення: 0 м", "Значення: 7.5 м", "Потрібне рішення інженера"]) expect(within(card).getByText(text)).toBeVisible();
   });
   it.each([null, {}, { rules: [null, { document: "ДБН (тест)" }] }])("reports incomplete conflicts truthfully", conflictDetails => {

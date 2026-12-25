@@ -9,7 +9,7 @@ import type {
 } from "@bim/contracts";
 import type { Rule } from "@/lib/api/rules";
 import type { DrawingDetail, PlacementStatus } from "@/lib/drawing/drawing-api";
-import { conflictUnit, displayValue, object } from "@/lib/drawing/findings";
+import { conflictSourceLink, conflictUnit, displayValue, object } from "@/lib/drawing/findings";
 import { DEMO_DRAWING_IDS } from "@/lib/drawing/demo-api";
 import { DEFAULT_ROOM_TYPES, getRoomTypeName } from "@/lib/rooms/room-types-api";
 
@@ -82,6 +82,7 @@ export interface ReportRoomRow {
 }
 
 export interface ReportConflictSource {
+  link: string | null;
   id: string;
   document: string | null;
   clause: string | null;
@@ -353,6 +354,7 @@ function findMatchingRule(
 
 function parseConflictSources(
   finding: Finding,
+  rules: readonly Rule[],
 ): { sources: ReportConflictSource[]; incomplete: boolean } {
   const record = finding as unknown as Record<string, unknown>;
   const details =
@@ -384,6 +386,7 @@ function parseConflictSources(
       item.maxProtectedAreaM2 ?? item.max_protected_area_m2,
     );
     sources.push({
+      link: conflictSourceLink(item, rules),
       id:
         displayValue(item.id) ??
         displayValue(item.ruleId) ??
@@ -508,7 +511,7 @@ export function buildEngineeringReportData({
     const isNeedsVerification = verificationStatus === "needs_verification";
 
     const { sources: conflictSources, incomplete: conflictIncomplete } =
-      parseConflictSources(finding);
+      parseConflictSources(finding, rules);
     const isConflict =
       finding.severity === "rule_conflict" || conflictSources.length >= 2;
 
@@ -875,6 +878,7 @@ export function generateReportHtml(data: EngineeringReportData): string {
                         return `<div class="conflict-source">
                           <div class="conflict-source-top">
                             <strong>${escapeHtml(source.document ?? "Документ не вказано")}</strong>
+                            ${source.link ? `<a href="${escapeHtml(source.link)}" target="_blank" rel="noreferrer">Відкрити джерело</a>` : ""}
                             ${statusBadge}
                           </div>
                           <p>Пункт норми: <strong>${escapeHtml(sourceClause)}</strong></p>

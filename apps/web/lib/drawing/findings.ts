@@ -1,7 +1,22 @@
 import type { Device, Finding, Room } from "@bim/contracts";
+import type { Rule } from "@/lib/api/rules";
 import { apiFetch, ApiHttpError } from "@/lib/api";
 import { estimateViolationGroupSize } from "./marker-layout";
 import { isFinitePoint } from "./overlay-geometry";
+
+export function conflictSourceLink(source: Record<string, unknown>, rules: readonly Rule[]): string | null {
+  const id = displayValue(source.id);
+  const code = displayValue(source.ruleId ?? source.rule_id);
+  const rule = id ? rules.find(item => item.id === id)
+    : code ? rules.find(item => item.ruleId === code || item.id === code) : undefined;
+  if (!rule?.link) return null;
+  try {
+    const url = new URL(rule.link);
+    return ["https:", "http:"].includes(url.protocol) && !url.username && !url.password ? url.href : null;
+  } catch {
+    return null;
+  }
+}
 
 export const FINDING_LABELS: Record<Finding["severity"], string> = {
   critical: "Критичне", warning: "Попередження",

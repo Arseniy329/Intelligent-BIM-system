@@ -422,6 +422,7 @@ export function EngineeringReport({
                               <p>
                                 Пункт норми: <strong>{sourceClause}</strong>
                               </p>
+                              {source.link && <a href={source.link} target="_blank" rel="noreferrer">Відкрити джерело {index + 1}</a>}
                               {source.value !== null && (
                                 <p>
                                   Значення:{" "}

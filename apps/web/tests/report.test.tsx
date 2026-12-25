@@ -266,6 +266,19 @@ afterEach(() => {
 });
 
 describe("buildEngineeringReportData & generateReportHtml", () => {
+  it("links each conflict source by its own catalog ID and drops unsafe URLs", () => {
+    const html = (link: string) => generateReportHtml(buildEngineeringReportData({
+      drawing: sampleResult.drawing, rooms: sampleResult.rooms, devices: sampleResult.devices,
+      findings: sampleFindings, rules: [
+        { ...sampleRules[0], id: "r-dbn", link },
+        { ...sampleRules[0], id: "r-dstu", link: "https://example.org/dstu" },
+      ],
+    }));
+    expect(html("https://example.org/dbn?a=1&b=2")).toContain('href="https://example.org/dbn?a=1&amp;b=2"');
+    expect(html("javascript:alert(1)")).toContain('href="https://example.org/dstu"');
+    expect(html("javascript:alert(1)")).not.toContain("javascript:");
+    expect(html("https://user@example.org/")).not.toContain("user@");
+  });
   it("computes per-room device counts by type, unassigned devices, and totals (AC 4-6)", () => {
     const data = buildEngineeringReportData({
       drawing: sampleResult.drawing,
