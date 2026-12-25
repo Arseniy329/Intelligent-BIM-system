@@ -423,6 +423,18 @@ describe("buildEngineeringReportData & generateReportHtml", () => {
 });
 
 describe("EngineeringReport component", () => {
+  it.each(["partial", "insufficient_data"] as const)("does not claim a clean audit for %s placement in print or HTML", placementStatus => {
+    const data = buildEngineeringReportData({
+      drawing: sampleResult.drawing, rooms: sampleResult.rooms, devices: sampleResult.devices,
+      placementStatus, findings: [], auditStatus: "completed",
+    });
+    render(<EngineeringReport data={data} />);
+    expect(screen.getByText(/Розміщення неповне/).closest("[data-print-hide]")).toBeNull();
+    expect(screen.queryByText(/Порушень відповідності нормативним вимогам не виявлено/)).toBeNull();
+    const html = generateReportHtml(data);
+    expect(html).toContain("Розміщення неповне");
+    expect(html).not.toContain("вимогам не виявлено");
+  });
   it("renders rooms table, per-type counts, violations, needs_verification, and norm conflicts (AC 4-15)", () => {
     const data = buildEngineeringReportData({
       drawing: sampleResult.drawing,

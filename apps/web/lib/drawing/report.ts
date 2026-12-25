@@ -8,7 +8,7 @@ import type {
   RoomType,
 } from "@bim/contracts";
 import type { Rule } from "@/lib/api/rules";
-import type { DrawingDetail } from "@/lib/drawing/drawing-api";
+import type { DrawingDetail, PlacementStatus } from "@/lib/drawing/drawing-api";
 import { conflictUnit, displayValue, object } from "@/lib/drawing/findings";
 import { DEMO_DRAWING_IDS } from "@/lib/drawing/demo-api";
 import { DEFAULT_ROOM_TYPES, getRoomTypeName } from "@/lib/rooms/room-types-api";
@@ -133,6 +133,7 @@ export interface EngineeringReportData {
     needsVerificationCount: number;
   };
   placementWarnings: string[];
+  coverageNotice: string | null;
 }
 
 export type ReportDrawingInput =
@@ -155,6 +156,7 @@ export interface BuildReportInput {
   rules?: readonly Rule[];
   roomTypes?: readonly RoomType[];
   placementWarnings?: readonly string[];
+  placementStatus?: PlacementStatus;
   generatedAt?: Date;
   auditStatus?: ReportAuditStatus;
   auditError?: string | null;
@@ -418,6 +420,7 @@ export function buildEngineeringReportData({
   rules = [],
   roomTypes = DEFAULT_ROOM_TYPES,
   placementWarnings = [],
+  placementStatus,
   generatedAt = new Date(),
   auditStatus,
   auditError = null,
@@ -577,6 +580,11 @@ export function buildEngineeringReportData({
       dateStyle: "long",
       timeStyle: "short",
     }).format(generatedAt),
+    coverageNotice: effectiveAuditStatus !== "completed" ? null
+      : !rooms.length ? "Немає приміщень для перевірки."
+      : placementStatus && placementStatus !== "complete"
+        ? "Розміщення неповне. Результати перевірки не охоплюють усе креслення."
+        : null,
     auditStatus: effectiveAuditStatus,
     auditError: effectiveAuditError,
     totalAreaM2,
@@ -669,7 +677,7 @@ export function buildReportSummaryCards(
             ? "Деморежим"
             : isPending
               ? "Очікується"
-              : String(data.summary.findingCount),
+              : data.coverageNotice && !data.findings.length ? "Немає даних" : String(data.summary.findingCount),
       sub: isFailed
         ? "Аудит не виконано — неповний звіт"
         : isUnavailable
@@ -795,7 +803,9 @@ export function generateReportHtml(data: EngineeringReportData): string {
       <strong>Очікується завершення аудиту</strong>
       <p>Перевірку відповідності нормативним вимогам ще не завершено. Дані про порушення можуть бути неповними.</p>
     </div>`
-            : "";
+            : data.coverageNotice
+              ? `<p class="audit-banner audit-banner-pending">${escapeHtml(data.coverageNotice)}</p>`
+              : "";
 
   const summaryCardsHtml = summaryCards
     .map(
@@ -830,7 +840,7 @@ export function generateReportHtml(data: EngineeringReportData): string {
           <p>Результати перевірки з’являться після завершення обробки.</p>
         </div>`
             : data.findings.length === 0
-              ? `<p class="empty-box">Порушень відповідності нормативним вимогам не виявлено.</p>`
+              ? data.coverageNotice ? "" : `<p class="empty-box">Порушень відповідності нормативним вимогам не виявлено.</p>`
               : data.findings
           .map((item) => {
             const clauseText = item.isNeedsVerification

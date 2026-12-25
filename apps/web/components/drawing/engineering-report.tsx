@@ -121,6 +121,9 @@ export function EngineeringReport({
         </div>
       )}
 
+      {data.coverageNotice && !findingsError && !findingsLoading && (
+        <p role="status" className={cn(styles.auditBanner, styles.auditBannerPending)}>{data.coverageNotice}</p>
+      )}
       {data.auditStatus === "pending" && !findingsError && (
         <div
           role="status"
@@ -320,7 +323,7 @@ export function EngineeringReport({
             <strong>Очікується завершення аудиту.</strong>
             <p>Результати перевірки з’являться після завершення обробки.</p>
           </div>
-        ) : data.findings.length === 0 ? (
+        ) : data.findings.length === 0 && data.coverageNotice ? null : data.findings.length === 0 ? (
           <p className={styles.emptyBox}>
             Порушень відповідності нормативним вимогам не виявлено.
           </p>

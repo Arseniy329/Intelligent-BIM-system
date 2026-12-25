@@ -70,11 +70,11 @@ export type FindingsPanelProps = {
   markerActivation?: Pick<Finding, "id" | "severity"> | null;
   findings: Finding[]; rooms: Room[]; devices: Device[]; selectedId: string | null;
   onSelect: (finding: Finding) => void; loading?: boolean; error?: unknown;
-  processingFailed?: boolean; emptyResult?: boolean; checked: boolean; retry: () => void; blocked?: boolean;
+  processingFailed?: boolean; emptyResult?: boolean; incomplete?: boolean; checked: boolean; retry: () => void; blocked?: boolean;
   rules?: Rule[]; rulesLoading?: boolean; rulesError?: boolean; retryRules?: () => void;
 };
 
-export function FindingsPanel({ findings, rooms, devices, selectedId, markerActivation = null, onSelect, loading, error, processingFailed, emptyResult, checked, retry, blocked,
+export function FindingsPanel({ findings, rooms, devices, selectedId, markerActivation = null, onSelect, loading, error, processingFailed, emptyResult, incomplete, checked, retry, blocked,
   rules = [], rulesLoading, rulesError, retryRules }: FindingsPanelProps) {
   const [filterState, setFilter] = useState<{ value: Finding["severity"] | "all"; activation: typeof markerActivation }>({ value: "all", activation: markerActivation });
   const [ruleId, setRuleId] = useState<string | null>(null);
@@ -92,7 +92,8 @@ export function FindingsPanel({ findings, rooms, devices, selectedId, markerActi
       : emptyResult ? <p role="status">Немає приміщень для перевірки.</p>
       : loading ? <p role="status">Завантаження результатів перевірки…</p> : error ? <div role="alert"><p>{drawingErrorMessage(error)}</p><Button variant="outline" onClick={retry}>Повторити перевірку</Button></div> : <>
       {!checked && <p role="status">Перевірку ще не завершено.</p>}
-      {checked && findings.length === 0 && <p role="status">Порушень не знайдено</p>}
+      {checked && incomplete && <p role="status">Розміщення неповне. Результати перевірки не охоплюють усе креслення.</p>}
+      {checked && !incomplete && findings.length === 0 && <p role="status">Порушень не знайдено</p>}
       {findings.length > 0 && <>
         <p className={styles.muted}>{findings.length} {resultForms[plural.select(findings.length)]} · критичність із перевірки</p>
         <div className={styles.filters} aria-label="Фільтр порушень">

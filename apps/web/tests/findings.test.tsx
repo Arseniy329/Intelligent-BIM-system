@@ -75,6 +75,14 @@ describe("findings panel", () => {
     render(<FindingsPanel {...defaults} findings={[{ ...base, severity: "rule_conflict", conflictDetails }]} />);
     expect(screen.getByText("Недостатньо даних для повного порівняння вимог.")).toBeVisible();
   });
+  it("retains partial results without declaring compliance when the list is empty", () => {
+    const view = render(<FindingsPanel {...defaults} incomplete findings={[]} />);
+    expect(screen.queryByText("Порушень не знайдено")).toBeNull();
+    expect(screen.getByText(/Розміщення неповне/)).toBeVisible();
+    view.rerender(<FindingsPanel {...defaults} incomplete />);
+    expect(screen.getByRole("list", { name: "Список порушень" })).toBeVisible();
+  });
+
   it("distinguishes loading, unchecked, empty and errors; supports retry", () => {
     const view = render(<FindingsPanel {...defaults} findings={[]} loading />);
     expect(screen.queryByText("Порушень не знайдено")).not.toBeInTheDocument();

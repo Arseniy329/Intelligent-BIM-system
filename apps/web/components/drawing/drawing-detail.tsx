@@ -239,6 +239,7 @@ function DrawingDetailContent({
           devices: snapshot.devices,
           findings: reportFindings,
           rules: reportRules,
+          placementStatus: (placementReport(state.place.data) ?? placementReport(snapshot))?.placementStatus,
           placementWarnings: placementReport(snapshot)?.warnings ?? [],
           auditStatus,
           auditError,
@@ -704,7 +705,7 @@ function DrawingDetailContent({
               {activeTab === "findings" ? <FindingsPanel findings={currentFindings} rooms={result?.rooms ?? []} devices={result?.devices ?? []}
                 selectedId={effectiveFindingId} markerActivation={markerActivation} onSelect={selectFinding} loading={findingsSuspended || findingsApplicable && (findings.isPending || findings.isFetching)}
                 processingFailed={!processingNow && (isProcessingError || !!state.process.error)} emptyResult={emptyRooms}
-                error={findings.error} checked={metadata.status === "processed" && !!result?.rooms.length} retry={() => void findings.refetch()}
+                error={findings.error} incomplete={!!placement?.placementStatus && placement.placementStatus !== "complete"} checked={metadata.status === "processed" && !!result?.rooms.length} retry={() => void findings.refetch()}
                 blocked={editor.blocked} rules={rules.isError || rules.isFetching ? undefined : rules.data} rulesLoading={rules.isFetching} rulesError={rules.isError} retryRules={() => void rules.refetch()} /> : <>
               {result && !demo ? <PlanEditorPanel processingFailed={isProcessingError} roomTypes={roomTypes.data} rulesLoading={rules.isFetching} rulesError={rules.isError} rules={rules.isError ? undefined : rules.data} mode={mode} onTable={() => navigateTab("rooms")} editor={editor} rooms={result.rooms} devices={result.devices} selectedRoomId={selectedRoomId}
                 selectRoom={setSelectedRoomId} devicesEditable={metadata.status === "processed"} disabled={state.busy || updateRoomMutation.isPending || state.detail.isFetching} />
@@ -968,6 +969,7 @@ function DrawingDetailContent({
             onRetryFindings={() => void findings.refetch()}
             rules={rules.isError ? [] : rules.data ?? []}
             placementWarnings={stepWarnings}
+            placementStatus={placement?.placementStatus}
           />
         );
       })()}
@@ -989,6 +991,7 @@ function DrawingReportTab({
   onRetryFindings,
   rules,
   placementWarnings,
+  placementStatus,
 }: {
   id: string;
   demo: boolean;
@@ -1002,6 +1005,7 @@ function DrawingReportTab({
   onRetryFindings: () => void;
   rules: Rule[];
   placementWarnings: string[];
+  placementStatus?: import("@/lib/drawing/drawing-api").PlacementStatus;
 }) {
   const roomTypes = useRoomTypes();
   const [htmlSaved, setHtmlSaved] = useState(false);
@@ -1017,10 +1021,11 @@ function DrawingReportTab({
         rules,
         roomTypes: roomTypes.data,
         placementWarnings,
+        placementStatus,
         auditStatus,
         auditError,
       }),
-    [metadata, result, findings, rules, roomTypes.data, placementWarnings, auditStatus, auditError],
+    [metadata, result, findings, rules, roomTypes.data, placementWarnings, placementStatus, auditStatus, auditError],
   );
 
   if (!result && auditStatus !== "failed") {

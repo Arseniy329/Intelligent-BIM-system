@@ -122,6 +122,7 @@ export function DrawingReportRoute({
       rules: rules.data ?? [],
       roomTypes: roomTypes.data,
       placementWarnings: placement?.warnings ?? [],
+      placementStatus: placement?.placementStatus,
       auditStatus: auditState.auditStatus,
       auditError: auditState.auditError,
     });
