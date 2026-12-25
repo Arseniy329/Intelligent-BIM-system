@@ -86,16 +86,16 @@ const MISSING_REASON_FALLBACK = "Причина не вказана";
 function isValidZoneHeight(
   height: number | null | undefined
 ): height is number {
-  return height != null && height > 0 && Number.isFinite(height);
+  return height != null && height > 0 && height <= 100 && Number.isFinite(height);
 }
 
-const INVALID_ZONE_HEIGHT_MESSAGE = "Вкажіть висоту числом, більшим за 0.";
+const INVALID_ZONE_HEIGHT_MESSAGE = "Вкажіть висоту числом, більшим за 0 і не більшим за 100 м.";
 
 function parseZoneHeight(value: string): number | null {
   const normalized = value.trim().replace(",", ".");
   if (!/^\d+(\.\d+)?$/.test(normalized)) return null;
   const parsed = Number.parseFloat(normalized);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+  return Number.isFinite(parsed) && parsed > 0 && parsed <= 100 ? parsed : null;
 }
 
 function RuleResolutionSummary({
@@ -342,8 +342,8 @@ function ZoneHeightInput({
     <div className="flex flex-col gap-1">
       <input
         type="number"
-        min="0.01"
-        step="0.1"
+        min="0" max="100"
+        step="any"
         inputMode="decimal"
         aria-label={`Висота зони ${zone.name} у ${room.name}`}
         aria-invalid={Boolean(error)}
@@ -879,7 +879,7 @@ export function RoomsTable({
                             {MISSING_ZONE_HEIGHT_TEXT}
                           </span>
                         )}
-                        {draft && <input aria-label={`Висота ${zoneLabel}, м`} type="number" min="0.01" max="100" step="any" placeholder="Введіть висоту" className="mt-1 w-28 rounded-lg border border-slate-300 bg-white p-2 text-sm" onWheel={event => event.currentTarget.blur()} value={draft.height} disabled={zoneEditor?.busy || zoneEditor?.uncertain} onChange={event => zoneEditor?.setHeight(event.target.value)} />}
+                        {draft && <input aria-label={`Висота ${zoneLabel}, м`} type="number" min="0" max="100" step="any" placeholder="Введіть висоту" className="mt-1 w-28 rounded-lg border border-slate-300 bg-white p-2 text-sm" onWheel={event => event.currentTarget.blur()} value={draft.height} disabled={zoneEditor?.busy || zoneEditor?.uncertain} onChange={event => zoneEditor?.setHeight(event.target.value)} />}
                       </TableCell>
                       <TableCell colSpan={3}><span className={!isValidZoneHeight(zone.height) ? "rounded-md bg-amber-50 px-2 py-1 text-xs text-amber-800" : "text-xs text-slate-600"}>{!isValidZoneHeight(zone.height) ? "Висоту не задано" : "Висоту задано"}</span></TableCell>
                       <TableCell className="text-right">{draft ? <div className="flex gap-2"><button type="button" disabled={zoneEditor?.busy || zoneEditor?.uncertain} onClick={zoneEditor?.save} className="text-sm text-blue-600">Зберегти</button><button type="button" disabled={zoneEditor?.busy} onClick={zoneEditor?.cancel} className="text-sm text-slate-600">Скасувати</button></div> : <button type="button" disabled={zoneEditor?.blocked} onClick={() => onEditZone?.(zone)} className="text-sm text-blue-600">Змінити</button>}</TableCell>
