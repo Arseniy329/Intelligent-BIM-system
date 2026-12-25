@@ -5,7 +5,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Finding } from "@bim/contracts";
 import { FindingsPanel, type FindingsPanelProps } from "@/components/drawing/findings-panel";
 import { FindingsOverlay } from "@/components/drawing/findings-overlay";
-import { fetchFindings, findingTarget, FINDING_LABELS } from "@/lib/drawing/findings";
+import { fetchFindings, findingTarget, roomBadgeGroups, FINDING_LABELS } from "@/lib/drawing/findings";
+import { badgeObstacle, estimateViolationGroupSize } from "@/lib/drawing/marker-layout";
 import { DEMO_RESULT } from "@/lib/drawing/demo-drawing";
 import { apiFetch, ApiHttpError } from "@/lib/api";
 import type { DrawingViewportController } from "@/lib/drawing/viewer-adapter";
@@ -13,6 +14,17 @@ import type { DrawingViewportController } from "@/lib/drawing/viewer-adapter";
 vi.mock("@/lib/api", async importOriginal => ({ ...await importOriginal<typeof import("@/lib/api")>(), apiFetch: vi.fn() }));
 const base: Finding = { id: "f1", drawingId: "drawing", roomId: DEMO_RESULT.rooms[0].id, deviceId: null, ruleId: "database-id", severity: "critical", message: "Завеликий крок сповіщувачів", document: "ДБН (тест)", clause: "1.2", ruleStatus: "verified" };
 const room = DEMO_RESULT.rooms[0];
+it.each([
+  ["top-left", 80, 90], ["top-right", 120, 90], ["bottom-left", 80, 110], ["bottom-right", 120, 110],
+] as const)("moves the obstacle with the %s badge when a room snaps to a device", (corner, x, y) => {
+  const size = { width: 40, height: 20 };
+  expect(badgeObstacle({ x: 100, y: 100, corner, anchor: "device-nearby" }, size)).toEqual({ ...size, x, y });
+});
+it("reserves one label obstacle for the room badge strip, excluding devices and global conflicts", () => {
+  const group = roomBadgeGroups([base, { ...base, id: "second" }, { ...base, deviceId: "manual" },
+    { ...base, roomId: null }], [room]);
+  expect(group).toEqual([{ point: findingTarget(base, [room], [])?.point, groupSize: estimateViolationGroupSize([1, 2]) }]);
+});
 const defaults: FindingsPanelProps = { findings: [base], rooms: DEMO_RESULT.rooms, devices: DEMO_RESULT.devices, selectedId: null, onSelect: vi.fn(), checked: true, retry: vi.fn() };
 afterEach(() => { cleanup(); vi.clearAllMocks(); vi.unstubAllGlobals(); });
 

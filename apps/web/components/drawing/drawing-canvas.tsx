@@ -138,6 +138,7 @@ export default function DrawingCanvas({
           findings={findings} rooms={rooms ?? []} devices={devices ?? []} selectedId={selectedFindingId} onSelect={onSelectFinding} blocked={editor?.blocked} />}
         {state.status === "ready" && (rooms?.length || devices?.length || zones?.length || exits?.length) ? (
           <DrawingOverlay controller={state.controller}
+            findings={!draft && layers?.findings !== false ? findings : undefined}
             zones={draft?.kind === "zone" ? zones?.filter(zone => draft.id !== zone.id) : zones} exits={exits}
             rules={rules} roomTypes={roomTypes}
             selectedDeviceId={mode === "devices" ? editor?.selectedDeviceId : null}

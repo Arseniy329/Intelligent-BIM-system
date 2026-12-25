@@ -1,5 +1,6 @@
 import type { Device, Finding, Room } from "@bim/contracts";
 import { apiFetch, ApiHttpError } from "@/lib/api";
+import { estimateViolationGroupSize } from "./marker-layout";
 import { isFinitePoint } from "./overlay-geometry";
 
 export const FINDING_LABELS: Record<Finding["severity"], string> = {
@@ -21,6 +22,23 @@ export async function fetchFindings(id: string, signal?: AbortSignal): Promise<F
 }
 
 /** Real device coordinates take priority; otherwise choose an interior room scanline. */
+// Cache world anchors separately from the camera-dependent label layout.
+export function roomBadgeGroups(findings: readonly Finding[], rooms: readonly Room[]) {
+  const indices = new Map<string, number[]>();
+  findings.forEach(({ roomId, deviceId }, index) => {
+    if (!roomId || deviceId) return;
+    const group = indices.get(roomId) ?? [];
+    group.push(index + 1);
+    indices.set(roomId, group);
+  });
+  return rooms.flatMap(room => {
+    const group = indices.get(room.id);
+    if (!group) return [];
+    const target = findingTarget(findings[group[0] - 1], [room], []);
+    return target ? [{ point: target.point, groupSize: estimateViolationGroupSize(group) }] : [];
+  });
+}
+
 export function findingTarget(finding: Finding, rooms: readonly Room[], devices: readonly Device[]) {
   const device = devices.find(item => item.id === finding.deviceId);
   if (device && isFinitePoint(device.position)) return { point: device.position, device };

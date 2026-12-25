@@ -1,10 +1,11 @@
 "use client";
 
-import type { Device, Room, RoomType } from "@bim/contracts";
+import type { Device, Finding, Room, RoomType } from "@bim/contracts";
 import { useEffect, useId, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { DrawingViewportController } from "@/lib/drawing/viewer-adapter";
 import { observeOverlayViewport, projectDevice, projectRoom, roomLabelPlacement } from "@/lib/drawing/overlay-geometry";
-import { PLAN_MARKER_LAYOUT } from "@/lib/drawing/marker-layout";
+import { roomBadgeGroups } from "@/lib/drawing/findings";
+import { PLAN_MARKER_LAYOUT, badgeObstacle, placeViolationBadgeGroup, resolveFindingAnchor } from "@/lib/drawing/marker-layout";
 import { getRoomTypeName } from "@/lib/rooms/room-types-api";
 import tokens from "../../../../tokens.json";
 import { deviceLabel, DeviceSymbol } from "./device-symbol";
@@ -51,6 +52,7 @@ const overlayTheme = {
 } as CSSProperties;
 
 type Props = {
+  findings?: Finding[];
   zones?: RoomZone[];
   exits?: PlanExit[];
   rules?: Rule[];
@@ -75,7 +77,7 @@ export function DrawingOverlay({
   showDevices,
   showRoomLabels = true,
   selectedRoomId, selectedDeviceId, onSelectRoom, onSelectDevice,
-  zones = NO_ZONES, exits = NO_EXITS,
+  findings, zones = NO_ZONES, exits = NO_EXITS,
   rules = [],
 }: Props) {
   const rootRef = useRef<HTMLDivElement>(null);
@@ -118,11 +120,20 @@ export function DrawingOverlay({
       point.x - half > viewport.width || point.y - half > viewport.height) return [];
     return [{ exit, point, index }];
   }), [controller, exits, viewport]);
+  const badges = useMemo(() => findings?.length ? roomBadgeGroups(findings, rooms) : [], [findings, rooms]);
   const projectedRooms = useMemo(() => {
     const deviceSize: number = PLAN_MARKER_LAYOUT.deviceHitTargetPx;
     const obstacles = showDevices ? projectedDevices.map(({ point }) => ({
       ...point, width: deviceSize, height: deviceSize,
     })) : [];
+    const anchors = badges.length ? projectedDevices.map(({ device, point }) => ({ id: device.id, point })) : [];
+    for (const { point, groupSize } of badges) {
+      const screen = controller.worldToScreen(point);
+      if (!isFinitePoint(screen)) continue;
+      const resolved = resolveFindingAnchor(screen, point, undefined, anchors);
+      const placement = placeViolationBadgeGroup(resolved.point, resolved.anchor, { bounds: viewport, groupSize });
+      if (placement) obstacles.push(badgeObstacle(placement, groupSize));
+    }
     for (const { point } of projectedExits) obstacles.push({ ...point, width: EXIT_SIZE, height: EXIT_SIZE });
     for (const { label } of projectedZones) if (label) obstacles.push(label);
     return rooms.flatMap(room => {
@@ -131,7 +142,7 @@ export function DrawingOverlay({
       const label = roomLabelPlacement(points, viewport, 56, obstacles);
       return [{ room, points, label }];
     });
-  }, [controller, rooms, viewport, projectedZones, projectedDevices, projectedExits, showDevices]);
+  }, [controller, rooms, viewport, projectedZones, projectedDevices, projectedExits, showDevices, badges]);
   const projected = {
     rooms: showRooms ? projectedRooms : [],
     devices: showDevices ? projectedDevices : [],

@@ -174,6 +174,16 @@ export function estimateViolationGroupSize(displayIndices: readonly number[]): B
   };
 }
 
+/** Convert the CSS transform anchor into a centered box for label collision tests. */
+export function badgeObstacle(placement: ViolationBadgePlacement, size: BadgeGroupSize) {
+  const { corner, x, y } = placement;
+  return {
+    ...size,
+    x: corner === "center" ? x : x + (corner.endsWith("right") ? 1 : -1) * size.width / 2,
+    y: corner === "center" ? y : y + (corner.startsWith("bottom") ? 1 : -1) * size.height / 2,
+  };
+}
+
 type CornerCandidate = {
   corner: Exclude<ViolationBadgeCorner, "center">;
   x: number;
