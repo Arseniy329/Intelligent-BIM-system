@@ -156,12 +156,15 @@ function DrawingDetailContent({
   };
   const cancelReprocess = useRef<HTMLButtonElement | null>(null);
   const processTrigger = useRef<HTMLButtonElement | null>(null);
+  const drawingHeading = useRef<HTMLHeadingElement | null>(null);
   const recoveryAction = useRef<HTMLButtonElement | null>(null);
   const wasProcessing = useRef(false);
   useEffect(() => {
     if (wasProcessing.current && !state.busy && !state.detail.isFetching) {
       if (document.activeElement === document.body) {
-        (recoveryAction.current ?? processTrigger.current)?.focus();
+        const trigger = processTrigger.current;
+        const fallback = trigger?.isConnected && !trigger.disabled ? trigger : drawingHeading.current;
+        (recoveryAction.current ?? fallback)?.focus();
       }
       wasProcessing.current = false;
     }
@@ -360,7 +363,7 @@ function DrawingDetailContent({
       <div className={workspaceStyles.heading} data-print-hide="true">
         <div className="min-w-0 space-y-2">
           <p className={workspaceStyles.eyebrow}>КРЕСЛЕННЯ</p>
-          <h1 className="break-all text-2xl font-semibold">{metadata.originalFileName.replace(/\.dxf$/i, "")}</h1>
+          <h1 tabIndex={-1} ref={drawingHeading} className="break-all text-2xl font-semibold">{metadata.originalFileName.replace(/\.dxf$/i, "")}</h1>
           <p className={workspaceStyles.fileName}>{metadata.originalFileName}</p>
         </div>
         <div className={workspaceStyles.headingActions}>
@@ -492,11 +495,11 @@ function DrawingDetailContent({
           </div>
         </div>
       )}
-      {error && <p role="alert" data-print-hide="true" className={errorMessage}>{drawingErrorMessage(error)}</p>}
+      {error && !(isProcessingError && state.process.error) && <p role="alert" data-print-hide="true" className={errorMessage}>{drawingErrorMessage(error)}</p>}
       {isProcessingError && (
         <div role={processingNow ? "status" : "alert"} data-print-hide="true" data-slot="processing-error-banner" className={cn(processingNow ? "text-sm" : errorMessage, "space-y-3")}>
           {!processingNow && <div className="space-y-1">
-            <p className="font-medium">{processingFailureMessage}</p>
+            <p className="font-medium">{state.process.error ? drawingErrorMessage(state.process.error) : processingFailureMessage}</p>
             <p className="text-xs">
               Ви можете повторити обробку поточного файла або завантажити оновлений DXF через «Замінити файл».
             </p>
@@ -602,13 +605,13 @@ function DrawingDetailContent({
         >
           Звіт
         </button>
-        {result && <span className={workspaceStyles.tabSummary}>{mappedRooms.length} {new Intl.PluralRules("uk").select(mappedRooms.length) === "one" ? "кімната" : new Intl.PluralRules("uk").select(mappedRooms.length) === "few" ? "кімнати" : "кімнат"}</span>}
+        {result && !isProcessingError && <span className={workspaceStyles.tabSummary}>{mappedRooms.length} {new Intl.PluralRules("uk").select(mappedRooms.length) === "one" ? "кімната" : new Intl.PluralRules("uk").select(mappedRooms.length) === "few" ? "кімнати" : "кімнат"}</span>}
       </div>
 
       {(activeTab === "plan" || activeTab === "findings") && (
         <div className="space-y-5">
           <div className={workspaceStyles.sectionTitle}><h2>{activeTab === "findings" ? "Результати перевірки" : "План"}</h2><p>{activeTab === "findings" ? "Виберіть порушення у списку або на плані" : "Натисніть на кімнату, щоб побачити деталі"}</p></div>
-          {result && <div className={workspaceStyles.summary}>
+          {result && !isProcessingError && <div className={workspaceStyles.summary}>
             <span><strong>{result.rooms.length}</strong> приміщень</span>
             <span><strong>{result.devices.filter(d => d.type === "smoke_detector" || d.type === "heat_detector").length}</strong> сповіщувачів</span>
             <span><strong>{result.rooms.reduce((area, room) => area + room.area, 0).toLocaleString("uk-UA", { maximumFractionDigits: 1 })}</strong> м² <span>площа кімнат</span></span>
@@ -640,7 +643,7 @@ function DrawingDetailContent({
               </button>
             </div>
           )}
-          {placement?.placementStatus && placement.placementStatus !== "complete" && (
+          {!isProcessingError && placement?.placementStatus && placement.placementStatus !== "complete" && (
             <div
               role="alert"
               data-slot="placement-incomplete-banner"
@@ -725,7 +728,7 @@ function DrawingDetailContent({
           </section>
           {result ? <details aria-label="Результат обробки" className={workspaceStyles.processingDetails}>
             <summary>Результат обробки</summary>
-            <p>Приміщень: {result.rooms.length} · Сповіщувачів: {result.devices.length}</p>
+            {isProcessingError && !result.rooms.length ? null : <p>Приміщень: {result.rooms.length} · Сповіщувачів: {result.devices.length}</p>}
             {result.rooms.length ? <ul className="divide-y divide-[var(--bim-color-border-default)]">
               {result.rooms.map((room, index) => <li key={room.id} className="flex flex-wrap justify-between gap-2 py-3">
                 <span className="min-w-0 break-words">{room.name?.trim() || `Приміщення ${index + 1}`} · {getRoomTypeName(room.type, roomTypes.data) ?? "Недостатньо даних"}</span>

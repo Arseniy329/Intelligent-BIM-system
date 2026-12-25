@@ -282,6 +282,8 @@ it("reconciles a 504 through GET and restores the recovery action without anothe
   await screen.findByText(/Сервер не відповів вчасно/);
   await waitFor(() => expect(retry).toBeEnabled());
   expect(retry).toHaveFocus();
+  expect(screen.queryByText(/Час обробки вичерпано/)).toBeNull();
+  expect(screen.queryByText(/Приміщень: 0/)).toBeNull();
   expect(posts).toBe(1);
   expect(calls.filter(path => path.endsWith(id)).length).toBeGreaterThan(1);
   expect(screen.queryByText(/private exception/)).toBeNull();
