@@ -154,10 +154,25 @@ function DrawingDetailContent({
     const target = findingTarget(finding, loadedResult?.rooms ?? [], loadedResult?.devices ?? []);
     setFocusRequest(target ? { point: target.point } : null);
   };
+  const cancelReprocess = useRef<HTMLButtonElement | null>(null);
+  const processTrigger = useRef<HTMLButtonElement | null>(null);
+  const recoveryAction = useRef<HTMLButtonElement | null>(null);
+  const wasProcessing = useRef(false);
+  useEffect(() => {
+    if (wasProcessing.current && !state.busy && !state.detail.isFetching) {
+      if (document.activeElement === document.body) {
+        (recoveryAction.current ?? processTrigger.current)?.focus();
+      }
+      wasProcessing.current = false;
+    }
+  }, [state.busy, state.detail.isFetching, state.process.isPending, state.process.error, state.process.isSuccess]);
   const [confirmReprocess, setConfirmReprocess] = useState(false);
   const navigateTab = (tab: DrawingTab) => {
     if (!editor.blocked) setActiveTab(tab);
   };
+  useEffect(() => {
+    if (confirmReprocess) cancelReprocess.current?.focus();
+  }, [confirmReprocess]);
   const refreshFileLock = useRef(false);
   const refreshFile = async () => {
     if (refreshFileLock.current || editor.blocked || state.busy) return;
@@ -287,10 +302,14 @@ function DrawingDetailContent({
   const reprocessing = !!result?.rooms.length || metadata.status === "processed";
   const readyToProcess = metadata.status === "uploaded" && !isProcessingError;
   const processDisabled = state.busy || editor.blocked || state.detail.isFetching;
-  const requestProcessing = () => {
-    if (processDisabled) return;
+  const requestProcessing = (event: React.MouseEvent<HTMLButtonElement>) => {
+    if (processDisabled || confirmReprocess) return;
+    processTrigger.current = event.currentTarget;
     if (reprocessing) setConfirmReprocess(true);
-    else state.start();
+    else {
+      wasProcessing.current = true;
+      state.start();
+    }
   };
   // Some API versions mark a room verified merely because it contains a device.
   const occupiedRooms = new Set<string>();
@@ -373,10 +392,10 @@ function DrawingDetailContent({
         <Link className={button} href="/upload" aria-disabled={editor.blocked || undefined}
           onClick={event => { if (editor.blocked) event.preventDefault(); }}>Замінити файл</Link>
         <details className={workspaceStyles.operations}><summary aria-label="Дії з кресленням">⋯</summary><div className="flex flex-wrap gap-2">
-          <p role="status">Статус: {state.process.isPending ? "Пошук приміщень…" : state.place.isPending ? "Розміщення приладів…" : metadata.status === "processing" && result ? "Обробку приміщень завершено" : labels[metadata.status]}</p>
+          <p role="status">Статус: {state.process.isPending ? "Обробка DXF…" : state.place.isPending ? "Розміщення приладів…" : metadata.status === "processing" && result ? "Обробку приміщень завершено" : labels[metadata.status]}</p>
           <p className="text-sm text-[var(--bim-color-text-secondary)]">Одиниці: {!units || units === "from_file" ? "очікується визначення з файла" : units === "mm" ? "міліметри" : "метри"}</p>
           {!readyToProcess && <button className={primaryButton} onClick={requestProcessing} disabled={processDisabled || metadata.status === "pending"}>
-            {state.process.isPending ? "Пошук приміщень…" : state.busy ? "Обробка…" : reprocessing ? "Обробити повторно" : "Обробити"}
+            {state.process.isPending ? "Обробка DXF…" : state.busy ? "Обробка…" : reprocessing ? "Обробити повторно" : "Обробити"}
           </button>}
           {api.placeDrawing && (
             <button
@@ -418,19 +437,23 @@ function DrawingDetailContent({
         <p>Зміни приладів збережено, але DXF ще не оновлено. Відновіть експорт без повторного додавання приладів.</p>
         <button className={button} disabled={editor.blocked || state.busy} onClick={editor.regenerate}>Відновити DXF</button>
       </div>}
-      {confirmReprocess && <div role="group" aria-label="Повторна обробка" className="space-y-3 rounded-lg border p-3">
+      {confirmReprocess && <div data-print-hide="true" role="group" aria-label="Повторна обробка" className="space-y-3 rounded-lg border p-3">
         <p>Повторна обробка перезапише приміщення цього креслення. Продовжити?</p>
         <button className={button} disabled={state.busy || editor.blocked || state.detail.isFetching} onClick={() => {
           if (state.busy || editor.blocked || state.detail.isFetching) return;
+          wasProcessing.current = true;
           setConfirmReprocess(false); state.start();
         }}>Підтвердити повторну обробку</button>{" "}
-        <button className={button} onClick={() => setConfirmReprocess(false)}>Скасувати</button>
+        <button className={button} ref={cancelReprocess} onClick={() => {
+          setConfirmReprocess(false);
+          processTrigger.current?.focus();
+        }}>Скасувати</button>
       </div>}
       {processingNow ? (
-        <div role="status" className="flex items-start gap-3 rounded-xl border border-blue-200 bg-blue-50 p-4 text-sm text-blue-950">
+        <div role="status" data-print-hide="true" className="flex items-start gap-3 rounded-[var(--bim-radius-lg)] border border-[var(--bim-color-border-default)] bg-[var(--bim-color-brand-primary-subtle)] p-4 text-sm text-[var(--bim-color-text-primary)]">
           <Loader2 className="mt-0.5 size-5 shrink-0 motion-safe:animate-spin" aria-hidden="true" />
           <div>
-            <p className="font-semibold">{state.currentJob?.status === "queued" ? "Креслення в черзі" : "Обробляємо DXF і шукаємо приміщення"}</p>
+            <p className="font-semibold">{state.currentJob?.status === "queued" ? "Креслення в черзі" : "Обробляємо DXF"}</p>
             <p className="mt-1">Для великих файлів це може тривати до 5 хвилин.</p>
           </div>
         </div>
@@ -468,9 +491,9 @@ function DrawingDetailContent({
           </div>
         </div>
       )}
-      {error && <p role="alert" className={errorMessage}>{drawingErrorMessage(error)}</p>}
+      {error && <p role="alert" data-print-hide="true" className={errorMessage}>{drawingErrorMessage(error)}</p>}
       {isProcessingError && (
-        <div role="alert" data-slot="processing-error-banner" className={cn(processingNow ? "text-sm" : errorMessage, "space-y-3")}>
+        <div role={processingNow ? "status" : "alert"} data-print-hide="true" data-slot="processing-error-banner" className={cn(processingNow ? "text-sm" : errorMessage, "space-y-3")}>
           {!processingNow && <div className="space-y-1">
             <p className="font-medium">{processingFailureMessage}</p>
             <p className="text-xs">
@@ -481,6 +504,7 @@ function DrawingDetailContent({
             <button
               type="button"
               className={primaryButton}
+              ref={recoveryAction}
               disabled={processDisabled}
               onClick={requestProcessing}
             >
@@ -707,8 +731,8 @@ function DrawingDetailContent({
                 <span>{room.area.toLocaleString("uk-UA", { maximumFractionDigits: 2 })} м²</span>
               </li>)}
             </ul> : <p>{isProcessingError ? "Не вдалося отримати приміщення." : "Приміщень не знайдено."}</p>}
-            {!result.devices.length && <p>Сповіщувачів не знайдено.</p>}
-          </details> : <EmptyState title={metadata.status === "processed" ? "Результат ще недоступний" : "Результату обробки ще немає"}
+            {!isProcessingError && !result.devices.length && <p>Сповіщувачів не знайдено.</p>}
+          </details> : isProcessingError ? null : <EmptyState title={metadata.status === "processed" ? "Результат ще недоступний" : "Результату обробки ще немає"}
             description={metadata.status === "processed" ? "Сервер повернув лише відомості про креслення. Приміщення, сповіщувачі та DXF результату поки недоступні." : "Після обробки тут з’являться приміщення, їхні площі та кількість сповіщувачів."} />}
         </div>
       )}

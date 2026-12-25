@@ -264,6 +264,29 @@ it("DR-05: shows explicit «Повторити обробку» and «Замін
   expect(screen.queryByRole("button", { name: "Повторити обробку" })).not.toBeInTheDocument();
 });
 
+it("reconciles a 504 through GET and restores the recovery action without another POST", async () => {
+  current = { ...rooms, rooms: [], drawing: { ...rooms.drawing, status: "error", errorMessage: "TimeoutError" } };
+  let posts = 0;
+  fetchMock.mockImplementation(async (input: URL | string, init?: RequestInit) => {
+    if (init?.method === "POST") {
+      posts++;
+      return Response.json({ detail: "private exception" }, { status: 504 });
+    }
+    const path = new URL(String(input)).pathname;
+    calls.push(path);
+    return Response.json(path.endsWith(id) ? current : []);
+  });
+  mount();
+  const retry = await screen.findByRole("button", { name: "Повторити обробку" });
+  fireEvent.click(retry);
+  await screen.findByText(/Сервер не відповів вчасно/);
+  await waitFor(() => expect(retry).toBeEnabled());
+  expect(retry).toHaveFocus();
+  expect(posts).toBe(1);
+  expect(calls.filter(path => path.endsWith(id)).length).toBeGreaterThan(1);
+  expect(screen.queryByText(/private exception/)).toBeNull();
+});
+
 it("DR-05 regression: requires reprocessing confirmation when failed drawing has saved rooms", async () => {
   current = {
     ...rooms,
@@ -284,8 +307,10 @@ it("DR-05 regression: requires reprocessing confirmation when failed drawing has
   expect(screen.getByText(/Повторна обробка перезапише приміщення/)).toBeInTheDocument();
   expect(calls.filter((c) => c.startsWith("POST"))).toHaveLength(0);
 
+  expect(screen.getByRole("button", { name: "Скасувати" })).toHaveFocus();
   // Cancelling must send zero POST /process requests
   fireEvent.click(screen.getByRole("button", { name: "Скасувати" }));
+  expect(retryButton).toHaveFocus();
   expect(screen.queryByRole("group", { name: "Повторна обробка" })).not.toBeInTheDocument();
   expect(calls.filter((c) => c.startsWith("POST"))).toHaveLength(0);
 
